@@ -1,36 +1,47 @@
 # AI & IDE Architecture Guide (`.cursorrules` / AI Context Reference)
 
-Este documento instrui assistentes de IA e IDEs inteligentes sobre como navegar, explicar e expandir este repositório base sem violar suas garantias de segurança, arquitetura e design.
+Este documento instrui assistentes de IA e IDEs inteligentes (Cursor, Windsurf, Copilot, Claude, Antigravity, AI Studio) sobre como navegar, explicar e expandir o **Monorepo Kore Base v2.0** sem violar suas garantias de isolamento de segurança, desempenho, SEO, GEO e design.
 
-## 1. Como Explicar Este Projeto em Qualquer IDE
+## 1. Topologia de Workspaces (`npm workspaces`)
 
-Quando um desenvolvedor perguntar *"Como funciona esta base?"*, explique os 6 pilares:
+Quando um desenvolvedor perguntar *"Como funciona esta base?"*, explique as **4 unidades desacopladas**:
 
-1. **Camada de Autenticação e Tela Split (Cloudflare Pattern)**:
-   - Implementada em `src/components/AuthSplitScreen.tsx`.
-   - Coluna esquerda dedicada aos formulários (Login, Cadastro, Recuperação de Senha e Redefinição por Token) com seletor de idiomas (`PT-BR`, `ES`, `EN`).
-   - Coluna direita dedicada ao slider visual interativo de 3 slides.
-2. **Camada de Segurança Blindada (`src/server/security/crypto-shield.ts`)**:
-   - **Senhas**: Derivadas via `crypto.scrypt` assíncrono (N=16384, r=8, p=1, limite de 128 caracteres) com salt aleatório de 16 bytes, verificadas com `crypto.timingSafeEqual` e protegidas contra enumeração com hash dummy.
-   - **Sessões**: Tokens JWT `HS256` com claim `tv` (`tokenVersion`) para revogação instantânea, acompanhados de cookie `HttpOnly; SameSite=Strict` e rota `/api/auth/logout`.
-   - **Rate Limiting**: Algoritmo de janela deslizante com limite de memória por IP (`RATE_LIMIT_MAX_REQUESTS`, `AUTH_RATE_LIMIT_MAX_REQUESTS`) e por conta (`AUTH_IDENTITY_MAX_ATTEMPTS`).
-   - **Webhooks**: Validação `HMAC-SHA256` sobre o corpo bruto (`rawBody`) com janela de 300 segundos e `ReplayGuard` contra reenvio.
-   - **Arquivos**: Validação de tamanho máximo, bloqueio de Path Traversal (`..`), lista de permissão MIME e verificação de cabeçalho binário (Magic Bytes).
-3. **Banco de Dados PostgreSQL (`src/server/db/`)**:
-   - Schema SQL canônico em `src/server/db/postgres-schema.sql`.
-   - Repositório tipado em `src/server/db/repository.ts`.
-4. **Filas BullMQ & Cache Redis Opcionais (`src/server/infra/queue-cache.ts`)**:
-   - Controlados por `REDIS_ENABLED` e `BULLMQ_ENABLED`.
-   - Filas pré-configuradas: `email-dispatch`, `audit-sync`, `webhook-delivery`, `llm-processing`.
-5. **Gateway Multi-LLM (`src/server/services/llm-gateway.ts`)**:
-   - Suporte nativo no backend para **Google Gemini** (`@google/genai`), **OpenRouter** e **Meta Llama**.
-6. **Recuperação de Senha com Resend e SMTP (`src/server/services/mail-service.ts`)**:
-   - Gera token criptográfico (`kr_...`), salva apenas o hash `SHA-256` no banco e despacha o e-mail via **Resend** ou **SMTP** enfileirado no BullMQ.
+1. **`packages/shared` (`@kore-base/shared`)**:
+   - Contrato único de tipos TypeScript (`User`, `UserRole`, `AuditLog`, `InfrastructureStatus`, `PublicPlatformStatus`) e dicionários de internacionalização (`pt-BR`, `es`, `en`).
+   - **Regra:** Nunca adicione segredos, SDKs de servidor ou código dependente de `node:*` neste pacote, pois ele é consumido tanto pelo servidor quanto pelo navegador.
 
-## 2. Checklist Antes de Aceitar um Pull Request ou Edição por IA
+2. **`apps/api` (`@kore-base/api`) — Core API & Workers**:
+   - Servidor Express + TypeScript compilado via `esbuild` para `apps/api/build/server.js` (com `NODE_ENV=production` forçado no banner).
+   - **Segurança (`apps/api/src/security/crypto-shield.ts`)**:
+     - `crypto.scrypt` **assíncrono** (`N=16384, r=8, p=1`, teto de `128` caracteres contra DoS de CPU), comparação `timingSafeEqual` e hash dummy anti-enumeração.
+     - JWT `HS256` nativo com claim `tv` (`tokenVersion`) para revogação instantânea + cookie `HttpOnly; SameSite=Strict; Secure` + rota `POST /api/auth/logout`.
+     - `RateLimiter` com janela deslizante, teto de memória e limpeza automática por IP e por identidade (`email`).
+     - Webhooks verificados com `HMAC-SHA256` sobre o **`rawBody`** (bytes exatos da rede) + janela de 300s + `ReplayGuard`.
+     - Validação de uploads por tamanho, extensão, bloqueio de Path Traversal e **magic bytes binários obrigatórios**.
+   - **Persistência (`apps/api/src/db/`)**:
+     - Schema canônico PostgreSQL 16+ em `apps/api/src/db/postgres-schema.sql`.
+     - Store local com escrita **atômica e debounce** (`tmp` + `rename`), backup automático em caso de corrupção e flush síncrono em `SIGINT`/`SIGTERM`.
+   - **Modos de Deploy**:
+     - `SERVE_ADMIN_STATIC=true` (padrão): serve `apps/admin/dist` na mesma origem (zero preflight CORS).
+     - `SERVE_ADMIN_STATIC=false`: opera como API headless pura (`api.dominio.com`).
+   - **Indexação**: `X-Robots-Tag: noindex, nofollow, noarchive` e `/robots.txt` com `Disallow: /`.
 
-- [ ] Nenhum segredo ou chave de API foi importado no código React (`src/components/*`).
-- [ ] Todas as strings da interface existem em `pt-BR`, `es` e `en` em `src/shared/i18n.ts`.
-- [ ] Nenhum emoji ou subtítulo decorativo acima de títulos foi introduzido.
-- [ ] A suíte `npx --yes tsx --test src/server/security/crypto-shield.test.ts` passa com 100% de sucesso.
-- [ ] `npm run lint` (`tsc --noEmit`) compila sem erros.
+3. **`apps/admin` (`@kore-base/admin`) — Painel Administrativo Isolado**:
+   - SPA em React 19 + Vite 6 + Tailwind CSS 4 + Fontsource local (WOFF2).
+   - **Isolamento**: Marcado permanentemente com `noindex, nofollow, noarchive`. Nenhum código ou rota deste painel deve ser importado por `apps/web`.
+   - **Desempenho**: Rotas autenticadas (`DashboardView`, `UsersManagementView`, `ProfileView`) divididas com `React.lazy` + `manualChunks`. Em desenvolvimento, o Vite faz proxy de `/api` para `http://127.0.0.1:3001` mantendo comportamento `Same-Origin`.
+
+4. **`apps/web` (`@kore-base/web`) — Frontend Público Plugável (SEO + GEO)**:
+   - Camada pública (`www.dominio.com`) sem acesso ao banco, sem `JWT_SECRET` e sem código administrativo.
+   - **Dual Mode**: Gera simultaneamente exportação estática SSG (`apps/web/dist/`) para CDNs e servidor dinâmico SSR/ISR (`apps/web/build/web-server.js`) com `CSP: script-src 'none'`, cache em memória e invalidação sob demanda via `POST /webhooks/revalidate` autenticado por `HMAC-SHA256`.
+   - **Substituição para Marketplaces / E-commerce**: Pode ser substituído integralmente por **Next.js (App Router)** ou **Astro** mantendo o consumo de `@kore-base/shared`, `GET /api/public/status` e `POST /webhooks/revalidate`.
+
+## 2. Checklist Obrigatório Antes de Qualquer Pull Request ou Edição por IA
+
+- [ ] Nenhum segredo (`JWT_SECRET`, `WEBHOOK_SECRET`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `LLAMA_API_KEY`, `RESEND_API_KEY`) foi importado em `packages/shared`, `apps/admin` ou no cliente de `apps/web`.
+- [ ] Nenhuma rota ou componente de `apps/admin` foi exposto em `apps/web`.
+- [ ] Toda nova rota administrativa em `apps/api/src/server.ts` usa `requireAuth, requireAdmin` e registra `dbRepo.appendAuditLog(...)`.
+- [ ] Toda alteração de schema no repositório foi refletida em `apps/api/src/db/postgres-schema.sql`.
+- [ ] **ZERO Emojis** e **ZERO Subtítulos acima de `<h1>`/`<h2>`** na interface; números e métricas usam `tabular-nums` (`font-mono`).
+- [ ] Textos da interface do painel existem nos 3 idiomas (`pt-BR`, `es`, `en`) em `packages/shared/src/i18n.ts`.
+- [ ] `npm run lint`, `npm test`, `npm run build` e `npm run audit:prod` passam com 0 erros e 0 vulnerabilidades.

@@ -1,6 +1,10 @@
 node_modules/
 build/
 dist/
+apps/*/build/
+apps/*/dist/
+packages/*/build/
+packages/*/dist/
 coverage/
 .data/
 .DS_Store

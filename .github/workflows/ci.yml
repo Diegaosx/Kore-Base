@@ -1,4 +1,4 @@
-name: Kore Base CI
+name: Kore Base Monorepo CI
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   verify:
-    name: Typecheck, Security Tests, Production Build & Audit
+    name: Workspaces Typecheck, Security Suite, Builds & Audit
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -23,17 +23,17 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Clean install dependencies (lockfile enforced)
+      - name: Clean install workspace dependencies (lockfile enforced)
         run: npm ci
 
       - name: Production dependency vulnerability audit
         run: npm run audit:prod
 
-      - name: TypeScript static analysis
+      - name: TypeScript static analysis across all 4 workspaces
         run: npm run lint
 
-      - name: Cryptographic & RBAC security test suite
+      - name: Cryptographic & RBAC security test suite (@kore-base/api)
         run: npm test
 
-      - name: Build client & production server bundles
+      - name: Build Admin SPA, Core API, and Public Web (SSR + SSG)
         run: npm run build

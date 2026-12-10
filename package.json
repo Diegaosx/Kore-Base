@@ -1,49 +1,37 @@
 {
   "name": "kore-base",
-  "description": "Kore Base: enterprise full-stack foundation with RBAC, multi-language UI, hardened security, optional Redis/BullMQ queues, multi-LLM gateway and audit logging.",
+  "description": "Kore Base Monorepo: enterprise full-stack foundation separating Public Web (SEO/GEO), Admin Console (RBAC SPA), Core API + Workers, and Shared TypeScript contracts.",
   "private": true,
-  "version": "1.1.0",
+  "version": "2.0.0",
   "type": "module",
   "engines": {
     "node": ">=20.11"
   },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "dev": "tsx server.ts",
-    "build": "vite build && node scripts/build-server.mjs",
-    "build:client": "vite build",
-    "build:server": "node scripts/build-server.mjs",
-    "start": "node build/server.js",
-    "preview": "npm run build && npm run start",
-    "clean": "node -e \"for (const d of ['dist','build']) require('node:fs').rmSync(d,{recursive:true,force:true})\"",
-    "lint": "tsc --noEmit",
-    "test": "tsx --test src/server/security/crypto-shield.test.ts",
+    "dev": "node scripts/dev-all.mjs",
+    "dev:api": "npm run dev -w @kore-base/api",
+    "dev:admin": "npm run dev -w @kore-base/admin",
+    "dev:web": "npm run dev -w @kore-base/web",
+    "build": "npm run build -w @kore-base/admin && npm run build -w @kore-base/api && npm run build -w @kore-base/web",
+    "build:api": "npm run build -w @kore-base/api",
+    "build:admin": "npm run build -w @kore-base/admin",
+    "build:web": "npm run build -w @kore-base/web",
+    "start": "npm run start -w @kore-base/api",
+    "start:api": "npm run start -w @kore-base/api",
+    "start:web": "npm run start -w @kore-base/web",
+    "lint": "npm run lint -w @kore-base/shared && npm run lint -w @kore-base/api && npm run lint -w @kore-base/admin && npm run lint -w @kore-base/web",
+    "test": "npm run test -w @kore-base/api",
+    "clean": "node -e \"for (const d of ['apps/api/build','apps/admin/dist','apps/web/dist','apps/web/build']) require('node:fs').rmSync(d,{recursive:true,force:true})\"",
     "audit:prod": "npm audit --omit=dev --audit-level=high"
   },
-  "dependencies": {
-    "@fontsource-variable/plus-jakarta-sans": "^5.2.5",
-    "@fontsource/jetbrains-mono": "^5.2.5",
-    "@google/genai": "^2.4.0",
-    "compression": "^1.8.0",
-    "dotenv": "^17.2.3",
-    "express": "^4.21.2",
-    "lucide-react": "^0.546.0",
-    "motion": "^12.23.24",
-    "react": "^19.0.1",
-    "react-dom": "^19.0.1"
-  },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.3.3",
-    "@types/compression": "^1.7.5",
-    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^5.2.0",
-    "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
-    "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "vite": "^6.4.6"
+    "typescript": "^7.0.2"
   }
 }

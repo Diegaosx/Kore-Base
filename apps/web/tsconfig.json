@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "paths": {
+      "@kore-base/shared": ["../../packages/shared/src/index.ts"],
+      "@kore-base/shared/*": ["../../packages/shared/src/*"]
+    }
+  },
+  "include": ["src"]
+}

@@ -1,0 +1,16 @@
+{
+  "name": "@kore-base/shared",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./i18n": "./src/i18n.ts"
+  },
+  "scripts": {
+    "lint": "tsc --noEmit"
+  }
+}

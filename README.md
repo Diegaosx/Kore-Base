@@ -1,128 +1,272 @@
-# Kore Base Platform — Enterprise Full-Stack Foundation
+# Kore Base — Enterprise Full-Stack Monorepo Foundation
 
-Repositório base padronizado para início de projetos corporativos, construído com **TypeScript, Express, React 19, PostgreSQL (padrão), Redis + BullMQ (opcional), RBAC (Admin e Cliente), Multi-idiomas (PT-BR, ES, EN), Gateway Multi-LLM (Gemini, OpenRouter, Llama), Recuperação de Senha (Resend / SMTP) e Auditoria Integral**.
+![Kore Base — Enterprise Full-Stack Foundation](./assets/kore-base-banner.jpg)
+
+Fundação full-stack corporativa em **Monorepo (`npm workspaces`)** construída com **TypeScript, Express, React 19, Vite 6, Tailwind CSS 4, PostgreSQL 16+ (padrão), Redis + BullMQ (opcional), RBAC (Admin e Cliente), Multi-idiomas (`pt-BR`, `es`, `en`), Gateway Multi-LLM (Google Gemini, OpenRouter, Meta Llama), Recuperação de Senha (Resend / SMTP), SEO Técnico e GEO (Generative Engine Optimization)**.
+
+Projetada para funcionar como **base universal**: o painel administrativo (`apps/admin`) e a Core API (`apps/api`) permanecem padronizados e blindados, enquanto o frontend público (`apps/web`) escala de forma independente — desde uma landing page estática de altíssima velocidade até um grande e-commerce ou marketplace SSR/ISR.
 
 ---
 
-## 1. Visão Geral da Arquitetura
+## Sumário
 
+1. [Arquitetura de Workspaces (Monorepo)](#1-arquitetura-de-workspaces-monorepo)
+2. [Topologias de Deploy (Landing Page vs. Marketplace)](#2-topologias-de-deploy-landing-page-vs-marketplace)
+3. [Segurança Corporativa Implementada](#3-segurança-corporativa-implementada)
+4. [Matriz de Controle de Acesso (RBAC)](#4-matriz-de-controle-de-acesso-rbac)
+5. [Engenharia de Desempenho](#5-engenharia-de-desempenho)
+6. [SEO Técnico](#6-seo-técnico)
+7. [GEO — Generative Engine Optimization](#7-geo--generative-engine-optimization)
+8. [Variáveis de Ambiente (`.env`)](#8-variáveis-de-ambiente-env)
+9. [Comandos de Desenvolvimento, Testes e Build](#9-comandos-de-desenvolvimento-testes-e-build)
+10. [Como Substituir `apps/web` por Astro ou Next.js](#10-como-substituir-appsweb-por-astro-ou-nextjs)
+11. [Diretrizes Obrigatórias para Agentes de IA e IDEs](#11-diretrizes-obrigatórias-para-agentes-de-ia-e-ides)
+
+---
+
+## 1. Arquitetura de Workspaces (Monorepo)
+
+O repositório separa responsabilidades em **quatro pacotes independentes** conectados por contratos TypeScript compartilhados:
+
+```text
+kore-base/
+├── assets/
+│   └── kore-base-banner.jpg             # Identidade visual e banner oficial do repositório
+├── packages/
+│   └── shared/                          # @kore-base/shared — Contratos TS e i18n (pt-BR, es, en)
+│       └── src/
+│           ├── types.ts                 # User, UserRole, AuditLog, InfrastructureStatus, PublicPlatformStatus
+│           └── i18n.ts                  # Dicionários completos em Português, Espanhol e Inglês
+├── apps/
+│   ├── web/                             # @kore-base/web — Frontend Público Plugável (porta 4000)
+│   │   ├── public/                      # og-image.jpg (1200x630), ícones PWA, manifest.webmanifest
+│   │   ├── scripts/build-web.mjs        # Gera simultaneamente SSG estático (dist/) + servidor SSR/ISR (build/)
+│   │   └── src/
+│   │       ├── server.ts                # Servidor SSR/ISR com cache em memória + webhook /webhooks/revalidate
+│   │       └── templates/public-pages.ts# HTML5 semântico (0 KB JS cliente), JSON-LD, /docs, sitemap e llms.txt
+│   ├── admin/                           # @kore-base/admin — Painel Administrativo Isolado (porta 3000)
+│   │   ├── index.html                   # Bloqueio permanente de indexação (noindex, nofollow, noarchive)
+│   │   ├── vite.config.ts               # Code-splitting manualChunks + proxy Same-Origin /api -> :3001
+│   │   └── src/
+│   │       ├── App.tsx                  # Lazy-loading de rotas autenticadas + logout com revogação
+│   │       ├── api.ts                   # Cliente HTTP Same-Origin / Cross-Origin configurável
+│   │       └── components/              # AuthSplitScreen, DashboardView, UsersManagementView, ProfileView
+│   └── api/                             # @kore-base/api — Core API, Segurança & Filas (porta 3001 dev / 3000 prod)
+│       ├── scripts/build-server.mjs     # Compilador esbuild -> build/server.js (NODE_ENV=production forçado)
+│       └── src/
+│           ├── server.ts                # Express blindado, JWT + Cookie HttpOnly, RBAC, CORS e rotas /api/*
+│           ├── config/env.ts            # Validador fail-fast de variáveis e segredos criptográficos
+│           ├── security/crypto-shield.ts# Scrypt assíncrono, JWT HS256 (tv), RateLimiter, HMAC rawBody, Upload Guard
+│           ├── db/postgres-schema.sql   # DDL canônico PostgreSQL 16+ (users, password_resets, audit_logs, metrics_daily)
+│           ├── db/repository.ts         # Store atômico com debounce, backup anti-corrupção e flush em SIGTERM
+│           ├── infra/queue-cache.ts     # Adaptador opcional Redis + BullMQ com fallback limitado em memória
+│           ├── services/llm-gateway.ts  # Gateway server-side (Google Gemini singleton, OpenRouter, Meta Llama)
+│           └── services/mail-service.ts # Disparo transacional assíncrono via Resend ou SMTP
+├── scripts/
+│   └── dev-all.mjs                      # Orquestrador de desenvolvimento simultâneo (api + admin + web)
+├── .github/workflows/ci.yml             # Pipeline CI (npm ci, npm audit, lint nos 4 workspaces, test, build)
+├── .env.example                         # Contrato completo de variáveis documentadas
+└── AI_ARCHITECTURE_GUIDE.md             # Guia de contexto arquitetural para assistentes de IA
 ```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                           FRONTEND (React 19 + TS)                         │
-│  ┌─────────────────────────┐  ┌─────────────────────────────────────────┐  │
-│  │ AuthSplitScreen         │  │ Authenticated Workspace                 │  │
-│  │ - Coluna Esq: Login,    │  │ - DashboardView (Métricas + Gráficos)   │  │
-│  │   Cadastro, Recuperação │  │ - UsersManagementView (Admin CRUD)      │  │
-│  │ - Coluna Dir: Slider    │  │ - ProfileView (Admin & Cliente)         │  │
-│  │ - Idiomas: PT-BR/ES/EN  │  │ - Logs & Infra Console (Admin)          │  │
-│  └────────────┬────────────┘  └────────────────────┬────────────────────┘  │
-└───────────────┼────────────────────────────────────┼───────────────────────┘
-                │ Bearer JWT (HS256)                 │ REST JSON (/api/*)
-┌───────────────▼────────────────────────────────────▼───────────────────────┐
-│                        BACKEND (Express + TypeScript)                      │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │ Camada de Segurança (src/server/security/crypto-shield.ts)           │  │
-│  │ - Rate Limiter (Sliding Window por IP e rota)                        │  │
-│  │ - JWT HS256 (Timing-safe HMAC-SHA256) & Scrypt Password Hashing      │  │
-│  │ - RBAC Policy Engine (Admin = Full CRUD | Cliente = Dashboard/Perfil)│  │
-│  │ - Webhook Verifier (HMAC-SHA256 + janela anti-replay de 300s)        │  │
-│  │ - File Upload Guard (MIME allowlist + Magic Bytes + Path Traversal)  │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│  ┌─────────────────────┐  ┌──────────────────────┐  ┌───────────────────┐  │
-│  │ PostgreSQL Repo     │  │ Filas & Cache        │  │ Serviços Externos │  │
-│  │ - Schema DDL SQL    │  │ - Redis (Opcional)   │  │ - Gemini SDK      │  │
-│  │ - Users, Resets,    │  │ - BullMQ (Opcional)  │  │ - OpenRouter REST │  │
-│  │   Logs, Metrics     │  │ - Fallback em memória│  │ - Meta Llama      │  │
-│  └─────────────────────┘  └──────────────────────┘  │ - Resend / SMTP   │  │
-│                                                     └───────────────────┘  │
-└────────────────────────────────────────────────────────────────────────────┘
+
+### Fluxo entre as Camadas
+
+```text
+Visitantes / Googlebot / GPTBot ──────► apps/web (www.dominio.com)
+                                         ├── HTML5 SSR/SSG no 1º byte (index, follow)
+                                         ├── /docs, /robots.txt, /sitemap.xml, /llms.txt
+                                         └── Consome GET /api/public/status + recebe POST /webhooks/revalidate
+
+Administradores e Clientes ───────────► apps/admin (admin.dominio.com)
+                                         ├── SPA React 19 + Vite 6 (noindex, nofollow)
+                                         ├── Zero exposição de código no site público
+                                         └── Proxy Same-Origin (/api/*) + Cookie HttpOnly SameSite=Strict
+                                                       │
+                                                       ▼
+                                        apps/api (Core API + BullMQ Workers)
+                                         ├── crypto-shield (Async Scrypt, JWT HS256 + tokenVersion, Rate Limit)
+                                         ├── PostgreSQL 16+ + Redis / BullMQ Opcional
+                                         └── Multi-LLM (Gemini, OpenRouter, Llama) + Mail (Resend / SMTP)
 ```
 
 ---
 
-## 2. Estrutura de Diretórios
+## 2. Topologias de Deploy (Landing Page vs. Marketplace)
 
-- `/.env.example`: Contrato completo de variáveis de ambiente documentadas por domínio.
-- `/server.ts`: Servidor HTTP Express + Vite, middlewares de segurança, rate limiting, autenticação JWT, RBAC e rotas `/api/*`.
-- `/src/shared/types.ts`: Tipagens compartilhadas entre cliente e servidor (`User`, `UserRole`, `AuditLog`, `DailyMetricPoint`, `InfrastructureStatus`).
-- `/src/shared/i18n.ts`: Dicionário completo de internacionalização (`pt-BR`, `es`, `en`).
-- `/src/server/config/env.ts`: Carregador e validador tipado de variáveis de ambiente com valores padrão seguros.
-- `/src/server/security/crypto-shield.ts`: Primitivas puras de criptografia, JWT, Scrypt, RBAC, sanitização, validação de arquivos e rate limiting.
-- `/src/server/security/crypto-shield.test.ts`: Suíte de testes unitários (`node:test`) validando toda a camada de segurança.
-- `/src/server/db/postgres-schema.sql`: Schema DDL canônico para PostgreSQL 16+ (`users`, `password_resets`, `audit_logs`, `metrics_daily`).
-- `/src/server/db/repository.ts`: Repositório transacional preparado para PostgreSQL com persistência local automática em `.data/kore_postgres_store.json`.
-- `/src/server/infra/queue-cache.ts`: Adaptador de Cache e Filas para **Redis** e **BullMQ** (`REDIS_ENABLED`, `BULLMQ_ENABLED`), com fallback automático em memória quando desabilitado.
-- `/src/server/services/llm-gateway.ts`: Gateway unificado server-side para **Google Gemini** (`@google/genai`), **OpenRouter** e **Meta Llama**.
-- `/src/server/services/mail-service.ts`: Serviço de envio de e-mails transacionais e recuperação de senha via **Resend** ou **SMTP** integrado à fila BullMQ.
+O monorepo suporta **dois modos de produção** controlados apenas por configuração, sem reescrever código:
 
----
-
-## 3. Níveis de Acesso (RBAC: Admin vs. Cliente)
-
-| Recurso / Rota | Administrador (`admin`) | Cliente (`client`) |
+| Critério | Modo 1: Enxuto / Unificado (Landing Page, Institucional, SaaS Inicial) | Modo 2: Distribuído (Grande E-commerce, Marketplace, Alto Tráfego) |
 | :--- | :--- | :--- |
-| **Dashboard de Métricas** (`GET /api/dashboard/metrics`) | Permitido | Permitido |
-| **Meu Perfil & Senha** (`PATCH /api/profile`, `POST /api/profile/password`) | Permitido (próprio perfil) | Permitido (próprio perfil) |
-| **Gerenciar Usuários (CRUD)** (`GET/POST/PATCH/DELETE /api/users`) | Permitido (CRUD completo) | Bloqueado (`403 Forbidden` + oculto na UI) |
-| **Logs de Auditoria** (`GET /api/logs`) | Permitido (visão global) | Bloqueado (`403 Forbidden`) |
-| **Infraestrutura, BullMQ & LLMs** (`/api/infra/*`) | Permitido | Bloqueado (`403 Forbidden`) |
+| **Site Público (`apps/web`)** | Exportação estática `apps/web/dist/` em CDN gratuita (Cloudflare Pages / Vercel) | Cluster SSR/ISR (`apps/web/build/web-server.js` ou Next.js) atrás de CDN Edge |
+| **Painel + API** | **Mesmo container** (`SERVE_ADMIN_STATIC=true`): `apps/api` serve `apps/admin/dist` + `/api/*` em `admin.dominio.com` | Containers separados (`SERVE_ADMIN_STATIC=false`) + Workers BullMQ dedicados |
+| **Roteamento `/api` no Admin** | Nativo no mesmo processo Express (zero CORS, zero `OPTIONS`) | Proxy reverso (Cloudflare / Nginx / Traefik) roteando `admin.dominio.com/api/* -> api` |
+| **Custo e Isolamento** | 1 VPS / 1 serviço Railway + CDN estática | Escala horizontal independente por camada |
 
-### Credenciais Padrão de Demonstração
-- **Administrador**: `admin@kore.dev` / `Admin@123456`
-- **Cliente**: `cliente@kore.dev` / `Cliente@123456`
+> **Recomendação de Arquitetura (Zero CORS no Modo Distribuído):** Mesmo quando `apps/admin` e `apps/api` rodam em máquinas ou containers separados, rotear `admin.dominio.com/api/*` pelo proxy reverso mantém o painel e a API na **mesma origem** perante o navegador — preservando cookies `SameSite=Strict` e eliminando a latência de requisições preflight `OPTIONS`.
 
 ---
 
-## 4. Variáveis de Ambiente (`.env`)
+## 3. Segurança Corporativa Implementada
 
-Copie `.env.example` para `.env` e ajuste conforme o ambiente:
-
-1. **Segurança**: `JWT_SECRET`, `JWT_EXPIRES_IN_SECONDS`, `WEBHOOK_SECRET`, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS`, `AUTH_RATE_LIMIT_MAX_REQUESTS`, `MAX_UPLOAD_SIZE_BYTES`.
-2. **PostgreSQL**: `POSTGRES_ENABLED`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSL`, `POSTGRES_POOL_MAX`.
-3. **Redis & BullMQ (Opcional)**: `REDIS_ENABLED`, `BULLMQ_ENABLED`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `BULLMQ_PREFIX`, `BULLMQ_CONCURRENCY`.
-4. **LLMs**: `GEMINI_API_KEY`, `GEMINI_DEFAULT_MODEL`, `OPENROUTER_API_KEY`, `OPENROUTER_DEFAULT_MODEL`, `LLAMA_API_BASE_URL`, `LLAMA_API_KEY`, `LLAMA_DEFAULT_MODEL`.
-5. **E-mail (Resend / SMTP)**: `MAIL_PROVIDER` (`resend` ou `smtp`), `MAIL_FROM`, `RESEND_API_KEY`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`.
+1. **Isolamento de Superfície de Ataque (Blast Radius) e Cookies:**
+   - `apps/web` não possui acesso ao banco, não carrega `JWT_SECRET`, não expõe chaves de LLM e não inclui nenhum componente ou rota de `apps/admin`.
+   - Cookies de sessão (`kore_session`) são emitidos com `HttpOnly; Path=/api; SameSite=Strict; Secure` sem atributo `Domain=` amplo, impedindo envio cruzado para o site público.
+2. **Validação Fail-Fast de Segredos (`apps/api/src/config/env.ts`):**
+   - Em produção (`NODE_ENV=production`), o servidor recusa inicializar se `JWT_SECRET` ou `WEBHOOK_SECRET` tiverem menos de 32 caracteres ou contiverem valores de exemplo. Em desenvolvimento, segredos aleatórios efêmeros são gerados por sessão.
+3. **Proteção Total do Fluxo de Recuperação de Senha:**
+   - Tokens de recuperação (`kr_...`, 192 bits de entropia) jamais são gravados em texto puro (apenas hash `SHA-256` com expiração de 30 minutos e invalidação de tokens anteriores).
+   - O campo `devPreviewToken` é estritamente bloqueado em produção (`!IS_PRODUCTION && AUTH_DEV_TOKEN_PREVIEW`).
+4. **Build Compilado de Produção sem Dev Server:**
+   - `apps/api/scripts/build-server.mjs` empacota o backend em `apps/api/build/server.js` injetando `process.env.NODE_ENV ||= 'production'` na primeira linha. O Vite nunca é carregado em produção.
+5. **Eliminação de Credenciais Padrão em Produção:**
+   - Usuários de demonstração só existem fora de produção (`SEED_DEMO_DATA`). Em produção, um banco vazio exige `ADMIN_BOOTSTRAP_EMAIL` e `ADMIN_BOOTSTRAP_PASSWORD`, e o servidor aborta o boot caso detecte senha pública padrão em conta administrativa. Os botões de preenchimento rápido são removidos do bundle JS de produção via dead-code elimination (`import.meta.env.DEV`).
+6. **Derivação Assíncrona `scrypt` e Teto Anti-DoS:**
+   - `crypto.scrypt` assíncrono (`N=16384, r=8, p=1`, chave de 64 bytes, salt de 16 bytes) não bloqueia o Event Loop do Node.js e rejeita imediatamente senhas acima de `128` caracteres.
+   - Política de senha mínima configurável (`PASSWORD_MIN_LENGTH=10`, exigindo letras e números). Criação de usuário sem senha gera credencial criptográfica aleatória (`generateStrongPassword`).
+7. **Revogação Instantânea de Sessão (`tokenVersion`):**
+   - Todo JWT `HS256` carrega o claim `tv` (`tokenVersion`). Logout (`POST /api/auth/logout`), troca de senha, redefinição por token, alteração de e-mail, mudança de papel ou suspensão incrementam `tokenVersion`, invalidando todos os tokens emitidos anteriormente.
+8. **Defesa Anti-Enumeração:**
+   - Login e cadastro executam `verifyAgainstDummyHash` quando o e-mail não existe (igualando o tempo de CPU do `scrypt`), retornam mensagens uniformes e disparam e-mails de recuperação em background sem bloquear o tempo de resposta HTTP.
+9. **Rate Limiting Limitado em Memória (IP + Identidade) e Anti-Spoofing:**
+   - `app.set('trust proxy', env.TRUST_PROXY)` impede falsificação de `X-Forwarded-For`.
+   - `RateLimiter` de janela deslizante com varredura periódica e teto de chaves (`maxKeys`) protege globalmente por IP, de forma estrita em `/api/auth/*` e individualmente por conta (`email`) contra ataques distribuídos de credential stuffing.
+10. **Cabeçalhos HTTP Blindados e CORS Estrito:**
+    - `Content-Security-Policy` (`script-src 'none'` em `apps/web`; `script-src 'self'` em `apps/admin`), `Strict-Transport-Security` (HSTS 2 anos + `preload`), `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options`, remoção de `X-Powered-By` e validação de `Origin` contra `ALLOWED_ORIGINS`.
+11. **Webhooks `HMAC-SHA256` em `rawBody` + Guarda Anti-Replay:**
+    - Assinaturas verificadas diretamente sobre o buffer binário recebido (`req.rawBody`) com tolerância de 300 segundos e `ReplayGuard` que rejeita reenvios idênticos (`409 Conflict`).
+12. **Validação Binária de Uploads, Filas e Trava do Último Admin:**
+    - `validateFileUpload` exige correspondência entre MIME, extensão, nome livre de Path Traversal e cabeçalho binário real (`magicBytesHex`).
+    - Filas BullMQ validadas por allowlist (`isKnownQueue`) e payload limitado a `8 KB`.
+    - Proteção de integridade impede que um administrador exclua, suspenda ou rebaixe a própria conta ou o último administrador ativo do sistema.
+13. **Privacidade e Conformidade LGPD / GDPR:**
+    - Tentativas de login/recuperação com contas desconhecidas e registros de envio de e-mail mascaram endereços (`maskEmail`: `ra***@kore.dev`), com retenção limitada (`AUDIT_LOG_MAX_ENTRIES`) e zero requisições externas a servidores de fontes de terceiros.
 
 ---
 
-## 5. Instruções Obrigatórias para Agentes de IA e IDEs (Cursor, Windsurf, Copilot, Claude, AI Studio)
+## 4. Matriz de Controle de Acesso (RBAC)
 
-Qualquer IA ou desenvolvedor que modifique ou expanda este repositório **DEVE** respeitar as seguintes diretrizes inegociáveis:
-
-1. **Segurança e Isolamento de Segredos**:
-   - **NUNCA** exponha chaves de API (`GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `LLAMA_API_KEY`, `RESEND_API_KEY`, `JWT_SECRET`, `WEBHOOK_SECRET`) no código do cliente (`src/components/*` ou `src/App.tsx`). Todas as chamadas a LLMs e envios de e-mail devem ocorrer exclusivamente no servidor (`src/server/*`).
-   - **NUNCA** armazene senhas em texto puro ou tokens de recuperação sem hash. Utilize sempre `hashPassword` (`scrypt`) e `hashToken` (`SHA-256`) de `src/server/security/crypto-shield.ts`.
-2. **Controle de Acesso Baseado em Roles (RBAC)**:
-   - Toda nova rota administrativa em `server.ts` **DEVE** utilizar a cadeia de middlewares `requireAuth, requireAdmin`.
-   - Rotas de cliente devem validar `req.auth.sub` contra o `ownerId` do recurso usando `canAccessResource()`.
-3. **Rastreabilidade e Auditoria (`AuditLog`)**:
-   - Toda mutação de estado (criação, edição, exclusão, falha de login, alteração de senha, disparo de job ou webhook) **DEVE** registrar um evento via `dbRepo.appendAuditLog(...)`.
-4. **Banco de Dados e Filas**:
-   - O banco de dados padrão é o **PostgreSQL**. Qualquer nova tabela ou coluna adicionada ao repositório deve ser refletida no arquivo DDL `/src/server/db/postgres-schema.sql`.
-   - O sistema de cache (**Redis**) e filas (**BullMQ**) deve permanecer **opcional** (`REDIS_ENABLED` / `BULLMQ_ENABLED`), mantendo compatibilidade com o fallback em memória em `src/server/infra/queue-cache.ts` para não quebrar ambientes locais de desenvolvimento.
-5. **Padrão Visual e Internacionalização (i18n)**:
-   - **ZERO Emojis**: Não insira emojis na interface, botões, títulos ou mensagens de sistema.
-   - **ZERO Subtítulos Acima de Títulos**: Mantenha cabeçalhos limpos e diretos, sem pequenos rótulos em caixa alta acima de `<h1>`/`<h2>`.
-   - Todo texto visível ao usuário deve ser cadastrado nos três idiomas (`pt-BR`, `es`, `en`) dentro de `/src/shared/i18n.ts`.
-   - Todos os valores numéricos, contadores, timestamps e métricas devem utilizar `tabular-nums` (`font-mono`).
+| Recurso / Endpoint | Público | Cliente (`client`) | Administrador (`admin`) |
+| :--- | :--- | :--- | :--- |
+| `GET /healthz` e `GET /api/public/status` | Permitido | Permitido | Permitido |
+| `POST /api/auth/{login,register,forgot-password,reset-password}` | Permitido (Rate-Limited) | Permitido | Permitido |
+| `GET /api/auth/me` e `POST /api/auth/logout` | `401` | Permitido | Permitido |
+| `GET /api/dashboard/metrics` (`days` em `{7,14,30}`) | `401` | Permitido | Permitido |
+| `PATCH /api/profile` e `POST /api/profile/password` | `401` | Permitido (própria conta) | Permitido (própria conta) |
+| `GET / POST / PATCH / DELETE /api/users` | `401` | Bloqueado (`403`) | Permitido (com trava do último admin) |
+| `GET /api/logs` | `401` | Bloqueado (`403`) | Permitido |
+| `/api/infra/{status,queue/job,llm/execute,webhook/simulate,revalidate}` | `401` | Bloqueado (`403`) | Permitido |
+| `POST /api/webhooks/ingest` e `POST /webhooks/revalidate` | Apenas `HMAC-SHA256` válido | Apenas `HMAC-SHA256` válido | Apenas `HMAC-SHA256` válido |
 
 ---
 
-## 6. Comandos de Execução e Testes
+## 5. Engenharia de Desempenho
+
+- **Vitrine Pública Zero-JS (`apps/web`):** Entrega HTML5 e CSS crítico inline no primeiro byte (`0 KB` de JavaScript obrigatório no navegador), garantindo LCP instantâneo e INP zero. Inclui cache ISR em memória (`X-Cache: HIT | MISS`, `stale-while-revalidate`) invalidado sob demanda via `POST /webhooks/revalidate`.
+- **Code-Splitting no Painel (`apps/admin`):** `DashboardView`, `UsersManagementView` e `ProfileView` são carregados sob demanda via `React.lazy` + `Suspense`, com `manualChunks` separando `react-vendor` e `icons`. O bundle inicial da aplicação fica em **~11 kB gzip**.
+- **Fontes Auto-Hospedadas (`Fontsource WOFF2`):** `Plus Jakarta Sans Variable` e `JetBrains Mono` são servidas localmente em subsets WOFF2 com `font-display: swap`, eliminando round-trips bloqueantes para `fonts.googleapis.com`.
+- **Compressão e Cache HTTP Imutável:** Middleware `compression` (gzip) ativo na API e no servidor web; assets com hash (`/assets/*`) recebem `Cache-Control: public, max-age=31536000, immutable`.
+- **Persistência Atômica Não Bloqueante:** Múltiplas escritas dentro de `250ms` são consolidadas em uma única gravação assíncrona atômica (`arquivo.tmp` + `rename`), com flush síncrono garantido no encerramento gracioso (`SIGINT`/`SIGTERM`).
+- **Timeouts Determinísticos e Singleton SDK:** Todas as chamadas externas (`Resend`, `OpenRouter`, `Llama`, `Gemini`, webhooks) usam `AbortSignal.timeout` e instância singleton do `GoogleGenAI`.
+
+---
+
+## 6. SEO Técnico
+
+1. **Separação Estrita de Domínios Indexáveis vs. Privados:**
+   - `apps/web` (`www.dominio.com`): `meta robots="index, follow, max-image-preview:large, max-snippet:-1"`.
+   - `apps/admin` (`admin.dominio.com`) e `apps/api` (`api.dominio.com`): `X-Robots-Tag: noindex, nofollow, noarchive` em todas as respostas e `/robots.txt` com `Disallow: /`.
+2. **HTML Semântico no Primeiro Byte (SSR & SSG):** Crawlers recebem `<h1>`, `<main>`, `<section>`, `<article>` e FAQs completas sem precisar executar JavaScript.
+3. **Internacionalização Indexável (`hreflang`):** Rotas dedicadas `/` (`pt-BR`), `/es` (`es`) e `/en` (`en`) com tags `<link rel="canonical">`, `<link rel="alternate" hreflang="...">`, `x-default` e redirecionamento canônico `301` de `/pt-BR` para `/`.
+4. **Eliminação Total de Soft-404:** Rotas inexistentes retornam status HTTP `404` real com `X-Robots-Tag: noindex, nofollow` tanto no HTML público quanto em `/api/*`.
+5. **Open Graph, Twitter Cards e PWA Metadata:** Imagem social `1200x630` (`/og-image.jpg`), ícones vetoriais e PNG (`/favicon.svg`, `/favicon-48.png`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`) e `/manifest.webmanifest`.
+6. **Dados Estruturados (`JSON-LD @graph`):** Grafo completo com `Organization`, `WebSite`, `SoftwareApplication` e `FAQPage` na vitrine, além de `TechArticle` em `/docs`.
+
+---
+
+## 7. GEO — Generative Engine Optimization
+
+O `apps/web` implementa nativamente os padrões de visibilidade e citação para motores generativos (ChatGPT / SearchGPT, Claude, Perplexity, Google AI Overviews):
+
+- **`/llms.txt` e `/llms-full.txt`:** Resumo executivo padronizado e especificação técnica completa em Markdown limpo para ingestão direta por agentes de IA e pipelines RAG.
+- **Política Explícita para Crawlers de IA (`AI_CRAWLERS_POLICY`):** O `/robots.txt` declara diretivas individuais para `GPTBot`, `OAI-SearchBot`, `ChatGPT-User`, `Google-Extended`, `ClaudeBot`, `anthropic-ai`, `PerplexityBot`, `CCBot` e `Applebot-Extended` (`allow` por padrão para máxima visibilidade GEO, ou `block` via variável de ambiente).
+- **Página de Referência Citável (`/docs`):** Documento HTML estático com parágrafos autocontidos, tabelas comparativas, versão explícita, licença e timestamp `<time datetime="...">` estruturado como `TechArticle`.
+- **Consistência Canônica de Entidade:** Padronização do nome **`Kore Base`** em todos os manifests, títulos, schemas JSON-LD e arquivos `llms.txt`.
+
+---
+
+## 8. Variáveis de Ambiente (`.env`)
+
+Copie `.env.example` para `.env` na raiz do monorepo:
+
+- **Topologia & Portas:** `NODE_ENV`, `API_PORT` (`3001` dev / `3000` prod), `ADMIN_PORT` (`3000`), `WEB_PORT` (`4000`), `APP_URL`, `ADMIN_URL`, `PUBLIC_WEB_URL`, `API_INTERNAL_URL`, `SERVE_ADMIN_STATIC`, `REVALIDATE_WEBHOOK_URL`, `TRUST_PROXY`.
+- **Segurança & Auth:** `JWT_SECRET` (obrigatório em prod, `>= 32` chars), `JWT_EXPIRES_IN_SECONDS`, `WEBHOOK_SECRET` (obrigatório em prod, `>= 32` chars), `PASSWORD_MIN_LENGTH`, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS`, `AUTH_RATE_LIMIT_MAX_REQUESTS`, `AUTH_IDENTITY_WINDOW_MS`, `AUTH_IDENTITY_MAX_ATTEMPTS`, `ALLOWED_ORIGINS`, `AUTH_DEV_TOKEN_PREVIEW`.
+- **Seed, Bootstrap & GEO:** `SEED_DEMO_DATA`, `ADMIN_BOOTSTRAP_NAME`, `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`, `AUDIT_LOG_MAX_ENTRIES`, `AI_CRAWLERS_POLICY` (`allow` | `block`).
+- **PostgreSQL & Redis/BullMQ:** `POSTGRES_ENABLED`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSL`, `POSTGRES_POOL_MAX`, `REDIS_ENABLED`, `BULLMQ_ENABLED`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `BULLMQ_PREFIX`, `BULLMQ_CONCURRENCY`.
+- **Multi-LLM & E-mail:** `LLM_TIMEOUT_MS`, `GEMINI_API_KEY`, `GEMINI_DEFAULT_MODEL`, `OPENROUTER_API_KEY`, `OPENROUTER_DEFAULT_MODEL`, `LLAMA_API_BASE_URL`, `LLAMA_API_KEY`, `LLAMA_DEFAULT_MODEL`, `MAIL_TIMEOUT_MS`, `MAIL_PROVIDER`, `MAIL_FROM`, `RESEND_API_KEY`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`.
+
+> **Credenciais de Demonstração (Apenas Desenvolvimento Local — `SEED_DEMO_DATA=true`):**
+> - **Administrador:** `admin@kore.dev` / `Admin@123456`
+> - **Cliente:** `cliente@kore.dev` / `Cliente@123456`
+
+---
+
+## 9. Comandos de Desenvolvimento, Testes e Build
 
 ```bash
-# Executar testes unitários de segurança, RBAC, JWT e Rate Limit
-npm test
+# 1. Instalar dependências de todos os workspaces
+npm install
 
-# Verificar tipagem TypeScript
-npm run lint
-
-# Iniciar servidor full-stack em desenvolvimento (porta 3000)
+# 2. Iniciar os 3 serviços simultaneamente em desenvolvimento:
+#    - Core API:     http://localhost:3001
+#    - Painel Admin: http://localhost:3000 (com proxy /api -> :3001)
+#    - Site Público: http://localhost:4000 (SSR + SEO + GEO)
 npm run dev
 
-# Gerar build de produção (cliente em dist/ + servidor compilado em build/server.js)
+# Executar serviços individualmente em desenvolvimento
+npm run dev:api
+npm run dev:admin
+npm run dev:web
+
+# 3. Verificar tipagem TypeScript nos 4 workspaces (@kore-base/shared, api, admin, web)
+npm run lint
+
+# 4. Executar suíte de testes unitários de criptografia, JWT, RBAC, Rate Limit e Webhooks
+npm test
+
+# 5. Gerar builds de produção de todos os workspaces:
+#    - apps/admin/dist/          (SPA otimizada e dividida em chunks)
+#    - apps/api/build/server.js  (Core API compilada com NODE_ENV=production)
+#    - apps/web/dist/            (Exportação estática SSG pronta para CDN)
+#    - apps/web/build/web-server.js (Servidor SSR/ISR com revalidação via webhook)
 npm run build
 
-# Executar servidor de produção (NODE_ENV=production automático; exige JWT_SECRET e WEBHOOK_SECRET)
-npm start
+# 6. Iniciar servidores compilados de produção (requer JWT_SECRET e WEBHOOK_SECRET definidos)
+npm run start:api
+npm run start:web
+
+# 7. Auditar vulnerabilidades em dependências de produção
+npm run audit:prod
 ```
+
+---
+
+## 10. Como Substituir `apps/web` por Astro ou Next.js
+
+Como toda a autenticação, regras de negócio, banco e painel administrativo vivem em `apps/api` e `apps/admin`, você pode substituir `apps/web` a qualquer momento conforme a natureza do projeto:
+
+1. **Para Landing Pages, Portais Institucionais e Blogs:** Mantenha o `apps/web` atual (SSG/SSR ultra-leve) ou inicialize um projeto **Astro** em `apps/web` mantendo `"name": "@kore-base/web"`.
+2. **Para E-commerces e Grandes Marketplaces:** Inicialize um projeto **Next.js (App Router)** em `apps/web`:
+   - Adicione `"@kore-base/shared": "*"` nas dependências para compartilhar tipos com `apps/api`.
+   - Consuma endpoints públicos da API em Server Components com `fetch(..., { next: { tags: ['catalog'] } })`.
+   - Crie um Route Handler `app/webhooks/revalidate/route.ts` validando o cabeçalho `X-Webhook-Signature` (`HMAC-SHA256` com `WEBHOOK_SECRET`) enviado por `POST /api/infra/revalidate` do painel `Kore-Base` e chame `revalidateTag('catalog')` / `revalidatePath(...)`.
+
+---
+
+## 11. Diretrizes Obrigatórias para Agentes de IA e IDEs
+
+Consulte [`AI_ARCHITECTURE_GUIDE.md`](./AI_ARCHITECTURE_GUIDE.md) antes de modificar o repositório. Regras inegociáveis:
+
+1. **Isolamento de Segredos e Camadas:** Jamais exponha chaves de API ou segredos em `packages/shared`, `apps/admin` ou no cliente de `apps/web`, e jamais importe componentes de `apps/admin` dentro de `apps/web`.
+2. **RBAC e Auditoria:** Toda rota administrativa em `apps/api` deve exigir `requireAuth, requireAdmin` e registrar `dbRepo.appendAuditLog(...)`.
+3. **Banco de Dados e Filas:** Novas tabelas ou colunas devem ser adicionadas em `apps/api/src/db/postgres-schema.sql`; Redis e BullMQ devem permanecer opcionais com fallback funcional em memória.
+4. **Padrão Visual e i18n:** **ZERO Emojis**, **ZERO Subtítulos acima de títulos (`<h1>`/`<h2>`)**, uso obrigatório de `tabular-nums` (`font-mono`) em métricas/contadores e tradução completa nos 3 idiomas (`pt-BR`, `es`, `en`) em `packages/shared/src/i18n.ts`.
