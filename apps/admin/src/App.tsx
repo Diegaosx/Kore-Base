@@ -7,7 +7,15 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { Locale, User, UserRole, translations } from '@kore-base/shared';
 import { AuthSplitScreen } from './components/AuthSplitScreen';
 import { apiFetch } from './api';
-import { LayoutDashboard, Users, UserCircle, LogOut, Menu, X } from 'lucide-react';
+import {
+  LayoutDashboard,
+  Users,
+  SlidersHorizontal,
+  UserCircle,
+  LogOut,
+  Menu,
+  X,
+} from 'lucide-react';
 
 const DashboardView = React.lazy(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
@@ -15,11 +23,14 @@ const DashboardView = React.lazy(() =>
 const UsersManagementView = React.lazy(() =>
   import('./components/UsersManagementView').then((m) => ({ default: m.UsersManagementView }))
 );
+const SettingsView = React.lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
 const ProfileView = React.lazy(() =>
   import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
 );
 
-type ActiveTab = 'dashboard' | 'users' | 'profile';
+type ActiveTab = 'dashboard' | 'users' | 'settings' | 'profile';
 
 const PUBLIC_TITLES: Record<Locale, string> = {
   'pt-BR': 'Kore Base — Plataforma Full-Stack Corporativa com RBAC e Multi-LLM',
@@ -43,6 +54,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [requireAdminMfaSetup, setRequireAdminMfaSetup] = useState(false);
 
   const t = translations[locale];
   const isAuthenticated = Boolean(token && user);
@@ -72,13 +84,18 @@ export default function App() {
     }
   };
 
-  const handleAuthSuccess = (newToken: string, loggedUser: User) => {
+  const handleAuthSuccess = (
+    newToken: string,
+    loggedUser: User,
+    mfaPolicyRequired = false
+  ) => {
     setToken(newToken);
     setUser(loggedUser);
+    setRequireAdminMfaSetup(mfaPolicyRequired);
     if (loggedUser.locale) {
       setLocale(loggedUser.locale);
     }
-    setActiveTab('dashboard');
+    setActiveTab(mfaPolicyRequired ? 'profile' : 'dashboard');
     setMobileMenuOpen(false);
   };
 
@@ -112,7 +129,8 @@ export default function App() {
   }
 
   const isAdmin = user.role === UserRole.ADMIN;
-  const effectiveTab: ActiveTab = !isAdmin && activeTab === 'users' ? 'dashboard' : activeTab;
+  const effectiveTab: ActiveTab =
+    !isAdmin && (activeTab === 'users' || activeTab === 'settings') ? 'dashboard' : activeTab;
 
   const renderNavigationLinks = () => (
     <>
@@ -130,18 +148,33 @@ export default function App() {
       </button>
 
       {isAdmin && (
-        <button
-          type="button"
-          onClick={() => handleSelectTab('users')}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            effectiveTab === 'users'
-              ? 'bg-slate-900 text-white'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Users className="w-4 h-4 shrink-0" />
-          <span>{t.nav.users}</span>
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={() => handleSelectTab('users')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              effectiveTab === 'users'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span>{t.nav.users}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectTab('settings')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              effectiveTab === 'settings'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <span>{t.nav.settings}</span>
+          </button>
+        </>
       )}
 
       <button
@@ -279,6 +312,7 @@ export default function App() {
               <span className="text-slate-600 truncate">
                 {effectiveTab === 'dashboard' && t.nav.dashboard}
                 {effectiveTab === 'users' && t.nav.users}
+                {effectiveTab === 'settings' && t.nav.settings}
                 {effectiveTab === 'profile' && t.nav.profile}
               </span>
             </div>
@@ -325,11 +359,15 @@ export default function App() {
               {effectiveTab === 'users' && isAdmin && (
                 <UsersManagementView token={token} currentUser={user} locale={locale} />
               )}
+              {effectiveTab === 'settings' && isAdmin && (
+                <SettingsView token={token} locale={locale} />
+              )}
               {effectiveTab === 'profile' && (
                 <ProfileView
                   token={token}
                   user={user}
                   locale={locale}
+                  requireAdminMfaSetup={requireAdminMfaSetup}
                   onUserUpdated={setUser}
                   onLocaleChange={setLocale}
                   onTokenUpdated={setToken}

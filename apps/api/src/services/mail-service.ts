@@ -11,35 +11,26 @@ export interface DispatchedEmail {
   sentAt: string;
 }
 
+export interface MailDispatchOutcome {
+  provider: 'resend' | 'smtp';
+  status: 'sent' | 'simulated-dev';
+  jobId: string;
+}
+
 class MailDeliveryService {
   private sentEmails: DispatchedEmail[] = [];
   private totalSent = 0;
 
-  public async sendPasswordRecoveryEmail(params: {
+  private async dispatchHtmlEmail(params: {
+    jobName: string;
     to: string;
-    userName: string;
-    rawToken: string;
-  }): Promise<{
-    provider: 'resend' | 'smtp';
-    status: 'sent' | 'simulated-dev';
-    jobId: string;
-  }> {
+    subject: string;
+    htmlBody: string;
+  }): Promise<MailDispatchOutcome> {
     const provider = env.MAIL_PROVIDER;
-    const subject = 'Kore Base — Password Recovery Token';
-    const htmlBody = `
-      <div style="font-family: sans-serif; color: #0f172a; max-width: 520px;">
-        <h2 style="margin-bottom: 8px;">Password Recovery</h2>
-        <p>Hello ${escapeHtml(params.userName)},</p>
-        <p>Use the recovery token below to reset your password on the sign-in screen:</p>
-        <pre style="background: #f1f5f9; padding: 12px; border-radius: 6px; font-weight: 600;">${escapeHtml(params.rawToken)}</pre>
-        <p style="font-size: 12px; color: #64748b;">This token expires in 30 minutes.</p>
-      </div>
-    `;
-
-    // Enqueue background job in BullMQ adapter
     const job = queueCacheManager.enqueueJob({
       queueName: 'email-dispatch',
-      name: 'password-recovery-email',
+      name: params.jobName,
       payload: {
         to: maskEmail(params.to),
         provider,
@@ -49,7 +40,6 @@ class MailDeliveryService {
 
     let deliveryStatus: 'sent' | 'simulated-dev' = 'simulated-dev';
 
-    // If Resend API key is configured, dispatch via Resend REST API
     if (provider === 'resend' && env.RESEND_API_KEY) {
       try {
         const response = await fetch('https://api.resend.com/emails', {
@@ -61,8 +51,8 @@ class MailDeliveryService {
           body: JSON.stringify({
             from: env.MAIL_FROM,
             to: [params.to],
-            subject,
-            html: htmlBody,
+            subject: params.subject,
+            html: params.htmlBody,
           }),
           signal: AbortSignal.timeout(env.MAIL_TIMEOUT_MS),
         });
@@ -80,7 +70,7 @@ class MailDeliveryService {
     this.sentEmails.unshift({
       id: job.id,
       to: maskEmail(params.to),
-      subject,
+      subject: params.subject,
       provider,
       status: deliveryStatus,
       sentAt: new Date().toISOString(),
@@ -95,6 +85,73 @@ class MailDeliveryService {
       status: deliveryStatus,
       jobId: job.id,
     };
+  }
+
+  public async sendPasswordRecoveryEmail(params: {
+    to: string;
+    userName: string;
+    rawToken: string;
+  }): Promise<MailDispatchOutcome> {
+    return this.dispatchHtmlEmail({
+      jobName: 'password-recovery-email',
+      to: params.to,
+      subject: 'Kore Base — Password Recovery Token',
+      htmlBody: `
+        <div style="font-family: sans-serif; color: #0f172a; max-width: 520px;">
+          <h2 style="margin-bottom: 8px;">Password Recovery</h2>
+          <p>Hello ${escapeHtml(params.userName)},</p>
+          <p>Use the recovery token below to reset your password on the sign-in screen:</p>
+          <pre style="background: #f1f5f9; padding: 12px; border-radius: 6px; font-weight: 600;">${escapeHtml(params.rawToken)}</pre>
+          <p style="font-size: 12px; color: #64748b;">This token expires in 30 minutes.</p>
+        </div>
+      `,
+    });
+  }
+
+  public async sendEmailVerification(params: {
+    to: string;
+    userName: string;
+    rawToken: string;
+    verifyUrl: string;
+  }): Promise<MailDispatchOutcome> {
+    return this.dispatchHtmlEmail({
+      jobName: 'email-verification',
+      to: params.to,
+      subject: 'Kore Base — Confirm Your Email Address',
+      htmlBody: `
+        <div style="font-family: sans-serif; color: #0f172a; max-width: 520px;">
+          <h2 style="margin-bottom: 8px;">Confirm Email Address</h2>
+          <p>Hello ${escapeHtml(params.userName)},</p>
+          <p>Confirm your email address by clicking the link below or pasting the verification token in your profile:</p>
+          <p><a href="${escapeHtml(params.verifyUrl)}" style="display:inline-block;background:#0f172a;color:#fff;text-decoration:none;padding:10px 16px;border-radius:6px;font-weight:600;">Verify Email</a></p>
+          <pre style="background: #f1f5f9; padding: 12px; border-radius: 6px; font-weight: 600;">${escapeHtml(params.rawToken)}</pre>
+          <p style="font-size: 12px; color: #64748b;">This token expires in 30 minutes.</p>
+        </div>
+      `,
+    });
+  }
+
+  public async sendMagicLinkEmail(params: {
+    to: string;
+    userName: string;
+    rawToken: string;
+    magicUrl: string;
+  }): Promise<MailDispatchOutcome> {
+    return this.dispatchHtmlEmail({
+      jobName: 'magic-link-signin',
+      to: params.to,
+      subject: 'Kore Base — One-Click Sign-In Link',
+      htmlBody: `
+        <div style="font-family: sans-serif; color: #0f172a; max-width: 520px;">
+          <h2 style="margin-bottom: 8px;">Instant Sign-In</h2>
+          <p>Hello ${escapeHtml(params.userName)},</p>
+          <p>Click the button below to sign in to Kore Base without a password, or paste the one-time token:</p>
+          <p><a href="${escapeHtml(params.magicUrl)}" style="display:inline-block;background:#0f172a;color:#fff;text-decoration:none;padding:10px 16px;border-radius:6px;font-weight:600;">Sign In to Kore Base</a></p>
+          <pre style="background: #f1f5f9; padding: 12px; border-radius: 6px; font-weight: 600;">${escapeHtml(params.rawToken)}</pre>
+          <p style="font-size: 12px; color: #64748b;">This single-use link expires in 15 minutes.</p>
+        </div>
+      `,
+    });
   }
 
   public getSentCount(): number {

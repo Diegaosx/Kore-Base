@@ -213,13 +213,259 @@ export function verifyJwt(token: string, secret: string): JwtClaims | null {
  * Generates a high-entropy password recovery token and its SHA-256 storage digest.
  */
 export function generateRecoveryToken(): { rawToken: string; tokenHash: string } {
-  const rawToken = `kr_${crypto.randomBytes(24).toString('hex')}`;
+  return generatePrefixedToken('kr');
+}
+
+/**
+ * Generates a high-entropy one-time token (`kr_` recovery, `ev_` email verification, `ml_` magic link)
+ * and its SHA-256 storage digest.
+ */
+export function generatePrefixedToken(prefix: 'kr' | 'ev' | 'ml'): {
+  rawToken: string;
+  tokenHash: string;
+} {
+  const rawToken = `${prefix}_${crypto.randomBytes(24).toString('hex')}`;
   const tokenHash = hashToken(rawToken);
   return { rawToken, tokenHash };
 }
 
 export function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+// ============================================================================
+// AES-256-GCM ENCRYPTION AT REST (FOR TOTP 2FA SECRETS)
+// ============================================================================
+function deriveAtRestKey(masterSecret: string): Buffer {
+  return crypto.createHash('sha256').update(`kore-at-rest-v1:${masterSecret}`).digest();
+}
+
+export function encryptSecretAtRest(plaintext: string, masterSecret: string): string {
+  const key = deriveAtRestKey(masterSecret);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `gcm$${iv.toString('hex')}$${tag.toString('hex')}$${encrypted.toString('hex')}`;
+}
+
+export function decryptSecretAtRest(encoded: string, masterSecret: string): string | null {
+  if (!encoded || typeof encoded !== 'string') return null;
+  const parts = encoded.split('$');
+  if (parts.length !== 4 || parts[0] !== 'gcm') return null;
+  try {
+    const [, ivHex, tagHex, cipherHex] = parts;
+    const key = deriveAtRestKey(masterSecret);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(cipherHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+// ============================================================================
+// RFC 4648 BASE32 & RFC 6238 TOTP (GOOGLE AUTHENTICATOR / AUTHY / 1PASSWORD)
+// ============================================================================
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+export function base32Encode(buffer: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let output = '';
+  for (let i = 0; i < buffer.length; i++) {
+    value = (value << 8) | buffer[i];
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return output;
+}
+
+export function base32Decode(input: string): Buffer {
+  const cleaned = String(input || '')
+    .toUpperCase()
+    .replace(/=+$/g, '')
+    .replace(/[\s-]/g, '');
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
+    if (idx === -1) {
+      throw new Error('Invalid Base32 character');
+    }
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+export function generateTotpSecret(byteLength = 20): string {
+  return base32Encode(crypto.randomBytes(byteLength));
+}
+
+export function buildOtpAuthUri(params: {
+  issuer: string;
+  accountEmail: string;
+  secretBase32: string;
+}): string {
+  const label = `${encodeURIComponent(params.issuer)}:${encodeURIComponent(params.accountEmail)}`;
+  const query = new URLSearchParams({
+    secret: params.secretBase32,
+    issuer: params.issuer,
+    algorithm: 'SHA1',
+    digits: '6',
+    period: '30',
+  });
+  return `otpauth://totp/${label}?${query.toString()}`;
+}
+
+export function computeTotpCode(secretBase32: string, step: number, digits = 6): string {
+  const key = base32Decode(secretBase32);
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeBigUInt64BE(BigInt(step));
+  const hmac = crypto.createHmac('sha1', key).update(counterBuf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binary =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  const otp = binary % 10 ** digits;
+  return String(otp).padStart(digits, '0');
+}
+
+/**
+ * Verifies a 6-digit TOTP code with ±1 step tolerance and anti-replay tracking via `lastUsedStep`.
+ */
+export function verifyTotpCode(
+  secretBase32: string,
+  candidateCode: string,
+  nowMs = Date.now(),
+  lastUsedStep?: number | null
+): { valid: boolean; matchedStep?: number } {
+  const normalized = String(candidateCode || '').replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(normalized)) {
+    return { valid: false };
+  }
+  const currentStep = Math.floor(nowMs / 1000 / 30);
+  const candidateBuf = Buffer.from(normalized, 'utf8');
+
+  for (const offset of [0, -1, 1]) {
+    const step = currentStep + offset;
+    if (typeof lastUsedStep === 'number' && step <= lastUsedStep) {
+      continue;
+    }
+    const expectedBuf = Buffer.from(computeTotpCode(secretBase32, step), 'utf8');
+    if (
+      expectedBuf.length === candidateBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, candidateBuf)
+    ) {
+      return { valid: true, matchedStep: step };
+    }
+  }
+  return { valid: false };
+}
+
+const BACKUP_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function normalizeBackupCode(code: string): string {
+  return String(code || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+export function generateBackupCodes(count = 8): { rawCodes: string[]; codeHashes: string[] } {
+  const rawCodes: string[] = [];
+  const codeHashes: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const bytes = crypto.randomBytes(8);
+    let chars = '';
+    for (let j = 0; j < 8; j++) {
+      chars += BACKUP_CODE_ALPHABET[bytes[j] % BACKUP_CODE_ALPHABET.length];
+    }
+    const formatted = `${chars.slice(0, 4)}-${chars.slice(4, 8)}`;
+    rawCodes.push(formatted);
+    codeHashes.push(hashToken(`backup:${chars}`));
+  }
+  return { rawCodes, codeHashes };
+}
+
+export function hashBackupCode(code: string): string {
+  return hashToken(`backup:${normalizeBackupCode(code)}`);
+}
+
+// ============================================================================
+// PURPOSE-SCOPED SIGNED TOKENS (MFA CHALLENGE, OAUTH STATE, OAUTH HANDOFF) & PKCE
+// ============================================================================
+export type TokenPurpose = 'mfa_challenge' | 'oauth_state' | 'oauth_handoff';
+
+export function signPurposeToken<T extends Record<string, unknown>>(
+  purpose: TokenPurpose,
+  data: T,
+  secret: string,
+  expiresInSeconds: number
+): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'KORE_PT' }));
+  const body = base64UrlEncode(
+    JSON.stringify({
+      ...data,
+      purpose,
+      iat: nowSec,
+      exp: nowSec + expiresInSeconds,
+      jti: crypto.randomBytes(12).toString('hex'),
+    })
+  );
+  const signingInput = `${header}.${body}`;
+  const sig = crypto.createHmac('sha256', secret).update(signingInput).digest();
+  return `${signingInput}.${base64UrlEncode(sig)}`;
+}
+
+export function verifyPurposeToken<T extends Record<string, unknown>>(
+  token: string,
+  expectedPurpose: TokenPurpose,
+  secret: string
+): (T & { jti: string; exp: number }) | null {
+  if (!token || typeof token !== 'string' || token.length > 4096) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [h, b, s] = parts;
+  const expectedSig = crypto.createHmac('sha256', secret).update(`${h}.${b}`).digest();
+  const actualSig = base64UrlDecode(s);
+  if (expectedSig.length !== actualSig.length || !crypto.timingSafeEqual(expectedSig, actualSig)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(base64UrlDecode(b).toString('utf8'));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (parsed.purpose !== expectedPurpose || typeof parsed.exp !== 'number' || parsed.exp <= nowSec) {
+      return null;
+    }
+    return parsed as T & { jti: string; exp: number };
+  } catch {
+    return null;
+  }
+}
+
+export function generatePkcePair(): { codeVerifier: string; codeChallenge: string } {
+  const codeVerifier = crypto.randomBytes(32).toString('base64url');
+  const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+  return { codeVerifier, codeChallenge };
 }
 
 /**

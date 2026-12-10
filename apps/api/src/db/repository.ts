@@ -9,26 +9,37 @@ import {
   AuditLog,
   DailyMetricPoint,
   DashboardSummary,
+  OAuthProviderId,
+  StoredFileRecord,
+  DynamicSiteSettings,
+  FeatureFlagsConfig,
 } from '@kore-base/shared';
 import {
   hashPassword,
   hashPasswordSync,
   hashToken,
   verifyPassword,
+  generateStrongPassword,
 } from '../security/crypto-shield';
 import { env } from '../config/env';
 
 export interface StoredUser extends User {
   passwordHash: string;
-  /** Incremented to revoke every JWT previously issued to this user. */
   tokenVersion?: number;
+  twoFactorSecretEnc?: string | null;
+  twoFactorPendingSecretEnc?: string | null;
+  twoFactorBackupHashes?: string[];
+  twoFactorLastStep?: number | null;
 }
+
+export type OneTimeTokenPurpose = 'password_reset' | 'email_verification' | 'magic_link';
 
 export interface PasswordResetRecord {
   id: string;
   userId: string;
   email: string;
   tokenHash: string;
+  purpose?: OneTimeTokenPurpose;
   expiresAt: string;
   usedAt: string | null;
   createdAt: string;
@@ -39,6 +50,8 @@ interface DatabaseSchemaState {
   passwordResets: PasswordResetRecord[];
   auditLogs: AuditLog[];
   metricsDaily: DailyMetricPoint[];
+  storedFiles: StoredFileRecord[];
+  siteSettings: DynamicSiteSettings;
 }
 
 const DATA_DIR = env.DATA_DIR;
@@ -46,10 +59,51 @@ const DB_FILE = path.join(DATA_DIR, 'kore_postgres_store.json');
 const PERSIST_DEBOUNCE_MS = 250;
 const MAX_METRIC_DAYS = 400;
 
-/** Demo credentials. Only seeded outside production when SEED_DEMO_DATA is enabled. */
 const DEMO_ADMIN_EMAIL = 'admin@kore.dev';
 const DEMO_ADMIN_PASSWORD = 'Admin@123456';
 const DEMO_CLIENT_PASSWORD = 'Cliente@123456';
+
+function createDefaultSiteSettings(nowIso = new Date().toISOString()): DynamicSiteSettings {
+  return {
+    flags: {
+      registrationEnabled: true,
+      socialLoginEnabled: true,
+      magicLinkEnabled: true,
+      requireAdminMfa: false,
+      maintenanceMode: false,
+    },
+    announcementBanner: '',
+    publicHeadlinePt: '',
+    publicHeadlineEs: '',
+    publicHeadlineEn: '',
+    supportEmail: 'support@kore.dev',
+    updatedAt: nowIso,
+    updatedBy: 'system',
+  };
+}
+
+function normalizeStoredUser(raw: Partial<StoredUser> & Pick<StoredUser, 'id' | 'name' | 'email' | 'passwordHash'>): StoredUser {
+  const nowIso = new Date().toISOString();
+  return {
+    role: UserRole.CLIENT,
+    status: UserStatus.ACTIVE,
+    locale: 'pt-BR',
+    department: 'General',
+    emailVerified: false,
+    twoFactorEnabled: false,
+    oauthProviders: [],
+    avatarUrl: null,
+    lastLoginAt: null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    tokenVersion: 0,
+    twoFactorSecretEnc: null,
+    twoFactorPendingSecretEnc: null,
+    twoFactorBackupHashes: [],
+    twoFactorLastStep: null,
+    ...raw,
+  };
+}
 
 function formatDateKey(date: Date): { date: string; label: string } {
   const yyyy = date.getUTCFullYear();
@@ -93,47 +147,43 @@ function createDemoSeed(): DatabaseSchemaState {
   const adminHash = hashPasswordSync(DEMO_ADMIN_PASSWORD);
   const clientHash = hashPasswordSync(DEMO_CLIENT_PASSWORD);
 
-  const base = (overrides: Partial<StoredUser> & Pick<StoredUser, 'id' | 'name' | 'email'>): StoredUser => ({
-    passwordHash: clientHash,
-    role: UserRole.CLIENT,
-    status: UserStatus.ACTIVE,
-    locale: 'pt-BR',
-    department: 'Operations',
-    lastLoginAt: null,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    tokenVersion: 0,
-    ...overrides,
-  });
-
   const initialUsers: StoredUser[] = [
-    base({
+    normalizeStoredUser({
       id: 'usr_admin_01',
       name: 'Rafael Araujo',
       email: DEMO_ADMIN_EMAIL,
       passwordHash: adminHash,
       role: UserRole.ADMIN,
       department: 'Platform Architecture',
+      emailVerified: true,
       lastLoginAt: nowIso,
       createdAt: new Date(now.getTime() - 28 * 86400000).toISOString(),
+      updatedAt: nowIso,
     }),
-    base({
+    normalizeStoredUser({
       id: 'usr_client_01',
       name: 'Beatriz Monteiro',
       email: 'cliente@kore.dev',
+      passwordHash: clientHash,
+      department: 'Operations',
+      emailVerified: true,
       lastLoginAt: new Date(now.getTime() - 2 * 3600000).toISOString(),
       createdAt: new Date(now.getTime() - 24 * 86400000).toISOString(),
+      updatedAt: nowIso,
     }),
-    base({
+    normalizeStoredUser({
       id: 'usr_client_02',
       name: 'Carlos Méndez',
       email: 'carlos.mendez@kore.dev',
+      passwordHash: clientHash,
       locale: 'es',
       department: 'Finance',
+      emailVerified: true,
       lastLoginAt: new Date(now.getTime() - 14 * 3600000).toISOString(),
       createdAt: new Date(now.getTime() - 19 * 86400000).toISOString(),
+      updatedAt: nowIso,
     }),
-    base({
+    normalizeStoredUser({
       id: 'usr_admin_02',
       name: 'Elena Rostova',
       email: 'elena.rostova@kore.dev',
@@ -141,17 +191,22 @@ function createDemoSeed(): DatabaseSchemaState {
       role: UserRole.ADMIN,
       locale: 'en',
       department: 'Security & Compliance',
+      emailVerified: true,
       lastLoginAt: new Date(now.getTime() - 6 * 3600000).toISOString(),
       createdAt: new Date(now.getTime() - 15 * 86400000).toISOString(),
+      updatedAt: nowIso,
     }),
-    base({
+    normalizeStoredUser({
       id: 'usr_client_03',
       name: 'Lucas Ferreira',
       email: 'lucas.ferreira@kore.dev',
+      passwordHash: clientHash,
       status: UserStatus.SUSPENDED,
       department: 'External Partner',
+      emailVerified: false,
       lastLoginAt: new Date(now.getTime() - 7 * 86400000).toISOString(),
       createdAt: new Date(now.getTime() - 12 * 86400000).toISOString(),
+      updatedAt: nowIso,
     }),
   ];
 
@@ -168,21 +223,7 @@ function createDemoSeed(): DatabaseSchemaState {
       status: 'success',
       ipAddress: '10.24.0.1',
       latencyMs: 2,
-      metadata: { jwtAlg: 'HS256', rateLimit: 'active', postgresSchema: 'verified' },
-    },
-    {
-      id: 'log_seed_02',
-      timestamp: new Date(now.getTime() - 32 * 60000).toISOString(),
-      actorId: 'usr_admin_02',
-      actorEmail: 'elena.rostova@kore.dev',
-      actorRole: UserRole.ADMIN,
-      action: 'USER_STATUS_SUSPENDED',
-      category: 'users',
-      resource: '/api/users/usr_client_03',
-      status: 'warning',
-      ipAddress: '10.24.0.14',
-      latencyMs: 6,
-      metadata: { targetEmail: 'lucas.ferreira@kore.dev', status: 'suspended' },
+      metadata: { jwtAlg: 'HS256', mfaTotp: 'ready', oauthPkce: 'ready' },
     },
   ];
 
@@ -191,12 +232,11 @@ function createDemoSeed(): DatabaseSchemaState {
     passwordResets: [],
     auditLogs,
     metricsDaily: buildMetricsSeries(now, initialUsers.length, true),
+    storedFiles: [],
+    siteSettings: createDefaultSiteSettings(nowIso),
   };
 }
 
-/**
- * Production bootstrap: a single administrator defined through ADMIN_BOOTSTRAP_* env vars.
- */
 function createBootstrapSeed(): DatabaseSchemaState {
   const email = env.ADMIN_BOOTSTRAP_EMAIL;
   const password = env.ADMIN_BOOTSTRAP_PASSWORD;
@@ -208,7 +248,7 @@ function createBootstrapSeed(): DatabaseSchemaState {
   }
   const now = new Date();
   const nowIso = now.toISOString();
-  const admin: StoredUser = {
+  const admin = normalizeStoredUser({
     id: `usr_${crypto.randomBytes(8).toString('hex')}`,
     name: env.ADMIN_BOOTSTRAP_NAME,
     email,
@@ -217,16 +257,17 @@ function createBootstrapSeed(): DatabaseSchemaState {
     status: UserStatus.ACTIVE,
     locale: env.DEFAULT_LOCALE,
     department: 'Administration',
-    lastLoginAt: null,
+    emailVerified: true,
     createdAt: nowIso,
     updatedAt: nowIso,
-    tokenVersion: 0,
-  };
+  });
   return {
     users: [admin],
     passwordResets: [],
     auditLogs: [],
     metricsDaily: buildMetricsSeries(now, 1, false),
+    storedFiles: [],
+    siteSettings: createDefaultSiteSettings(nowIso),
   };
 }
 
@@ -250,15 +291,26 @@ class PostgresRepository {
 
     if (fs.existsSync(DB_FILE)) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as DatabaseSchemaState;
+        const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as Partial<DatabaseSchemaState>;
         if (parsed && Array.isArray(parsed.users) && parsed.users.length > 0) {
-          parsed.passwordResets ??= [];
-          parsed.auditLogs ??= [];
-          parsed.metricsDaily ??= [];
-          return parsed;
+          const defaults = createDefaultSiteSettings();
+          return {
+            users: parsed.users.map((u) => normalizeStoredUser(u)),
+            passwordResets: parsed.passwordResets ?? [],
+            auditLogs: parsed.auditLogs ?? [],
+            metricsDaily: parsed.metricsDaily ?? [],
+            storedFiles: parsed.storedFiles ?? [],
+            siteSettings: {
+              ...defaults,
+              ...(parsed.siteSettings || {}),
+              flags: {
+                ...defaults.flags,
+                ...(parsed.siteSettings?.flags || {}),
+              },
+            },
+          };
         }
       } catch (err) {
-        // Never silently overwrite a corrupted store: keep a forensic copy first.
         const backup = path.join(DATA_DIR, `kore_postgres_store.corrupt-${Date.now()}.json`);
         fs.copyFileSync(DB_FILE, backup);
         console.error(`[db] Store file is corrupted. Backup saved to ${backup}.`, err);
@@ -270,7 +322,6 @@ class PostgresRepository {
     return seed;
   }
 
-  /** Refuses to boot a production server that still accepts the public demo credentials. */
   private assertNoDemoCredentialsInProduction(): void {
     if (!env.IS_PRODUCTION) return;
     const demoAdmin = this.state.users.find((u) => u.email === DEMO_ADMIN_EMAIL);
@@ -297,10 +348,6 @@ class PostgresRepository {
     fs.renameSync(tmp, DB_FILE);
   }
 
-  /**
-   * Debounced, non-blocking, atomic persistence (write temp file + rename).
-   * Many mutations within the debounce window result in a single disk write.
-   */
   private persist(): void {
     this.dirty = true;
     if (this.persistTimer) return;
@@ -324,7 +371,6 @@ class PostgresRepository {
     }
   }
 
-  /** Synchronous flush for graceful shutdown. */
   public flushSync(): void {
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
@@ -339,8 +385,16 @@ class PostgresRepository {
     }
   }
 
-  private stripPassword(user: StoredUser): User {
-    const { passwordHash: _hash, tokenVersion: _tv, ...publicUser } = user;
+  public toPublicUser(user: StoredUser): User {
+    const {
+      passwordHash: _hash,
+      tokenVersion: _tv,
+      twoFactorSecretEnc: _sec,
+      twoFactorPendingSecretEnc: _psec,
+      twoFactorBackupHashes: _bak,
+      twoFactorLastStep: _step,
+      ...publicUser
+    } = user;
     return publicUser;
   }
 
@@ -373,12 +427,12 @@ class PostgresRepository {
   }
 
   public listUsers(): User[] {
-    return this.state.users.map((u) => this.stripPassword(u));
+    return this.state.users.map((u) => this.toPublicUser(u));
   }
 
   public findUserById(id: string): User | null {
     const found = this.state.users.find((u) => u.id === id);
-    return found ? this.stripPassword(found) : null;
+    return found ? this.toPublicUser(found) : null;
   }
 
   public findStoredUserById(id: string): StoredUser | null {
@@ -400,6 +454,10 @@ class PostgresRepository {
     ).length;
   }
 
+  public countMfaEnabledUsers(): number {
+    return this.state.users.filter((u) => u.twoFactorEnabled).length;
+  }
+
   public async verifyPasswordFor(user: StoredUser, passwordPlain: string): Promise<boolean> {
     return verifyPassword(passwordPlain, user.passwordHash);
   }
@@ -409,7 +467,7 @@ class PostgresRepository {
     if (!stored) return null;
     stored.lastLoginAt = new Date().toISOString();
     this.incrementTodayMetric('loginsCount');
-    return this.stripPassword(stored);
+    return this.toPublicUser(stored);
   }
 
   public async createUser(params: {
@@ -420,17 +478,19 @@ class PostgresRepository {
     status?: UserStatus;
     locale?: Locale;
     department?: string;
+    emailVerified?: boolean;
+    oauthProviders?: OAuthProviderId[];
+    avatarUrl?: string | null;
   }): Promise<User> {
     if (this.findStoredUserByEmail(params.email)) {
       throw new Error('E-mail already registered');
     }
     const passwordHash = await hashPassword(params.passwordPlain);
-    // Re-check after the async hash to avoid a race between concurrent registrations.
     if (this.findStoredUserByEmail(params.email)) {
       throw new Error('E-mail already registered');
     }
     const nowIso = new Date().toISOString();
-    const newUser: StoredUser = {
+    const newUser = normalizeStoredUser({
       id: `usr_${crypto.randomBytes(8).toString('hex')}`,
       name: params.name.trim(),
       email: params.email.trim().toLowerCase(),
@@ -439,14 +499,56 @@ class PostgresRepository {
       status: params.status || UserStatus.ACTIVE,
       locale: params.locale || 'pt-BR',
       department: params.department?.trim() || 'General',
-      lastLoginAt: null,
+      emailVerified: params.emailVerified ?? false,
+      oauthProviders: params.oauthProviders ?? [],
+      avatarUrl: params.avatarUrl ?? null,
       createdAt: nowIso,
       updatedAt: nowIso,
-      tokenVersion: 0,
-    };
+    });
     this.state.users.unshift(newUser);
     this.incrementTodayMetric('usersCount');
-    return this.stripPassword(newUser);
+    return this.toPublicUser(newUser);
+  }
+
+  public async findOrLinkOAuthUser(params: {
+    provider: OAuthProviderId;
+    email: string;
+    name: string;
+    avatarUrl: string | null;
+    allowCreate: boolean;
+  }): Promise<{ stored: StoredUser; created: boolean } | null> {
+    const cleanEmail = params.email.trim().toLowerCase();
+    const existing = this.findStoredUserByEmail(cleanEmail);
+    if (existing) {
+      if (!existing.oauthProviders.includes(params.provider)) {
+        existing.oauthProviders = [...existing.oauthProviders, params.provider];
+      }
+      existing.emailVerified = true;
+      if (!existing.avatarUrl && params.avatarUrl) {
+        existing.avatarUrl = params.avatarUrl;
+      }
+      existing.updatedAt = new Date().toISOString();
+      this.persist();
+      return { stored: existing, created: false };
+    }
+
+    if (!params.allowCreate) {
+      return null;
+    }
+
+    const createdPublic = await this.createUser({
+      name: params.name,
+      email: cleanEmail,
+      passwordPlain: generateStrongPassword(24),
+      role: UserRole.CLIENT,
+      status: UserStatus.ACTIVE,
+      emailVerified: true,
+      oauthProviders: [params.provider],
+      avatarUrl: params.avatarUrl,
+      department: 'External',
+    });
+    const stored = this.findStoredUserById(createdPublic.id)!;
+    return { stored, created: true };
   }
 
   public async updateUser(
@@ -459,6 +561,8 @@ class PostgresRepository {
       locale?: Locale;
       department?: string;
       passwordPlain?: string;
+      avatarUrl?: string | null;
+      emailVerified?: boolean;
     }
   ): Promise<User> {
     const target = this.findStoredUserById(id);
@@ -473,6 +577,7 @@ class PostgresRepository {
         throw new Error('E-mail already in use by another account');
       }
       target.email = updates.email.trim().toLowerCase();
+      target.emailVerified = false;
       this.bumpTokenVersion(target);
     }
     if (updates.name !== undefined) target.name = updates.name.trim();
@@ -486,16 +591,78 @@ class PostgresRepository {
     }
     if (updates.locale !== undefined) target.locale = updates.locale;
     if (updates.department !== undefined) target.department = updates.department.trim();
+    if (updates.avatarUrl !== undefined) target.avatarUrl = updates.avatarUrl;
+    if (updates.emailVerified !== undefined) target.emailVerified = updates.emailVerified;
     if (newHash) {
       target.passwordHash = newHash;
       this.bumpTokenVersion(target);
     }
     target.updatedAt = new Date().toISOString();
     this.persist();
-    return this.stripPassword(target);
+    return this.toPublicUser(target);
   }
 
-  /** Revokes all sessions of a user (logout everywhere). */
+  // ==========================================================================
+  // TOTP 2FA / MFA PERSISTENCE
+  // ==========================================================================
+  public savePendingTotpSecret(userId: string, secretEnc: string): void {
+    const target = this.findStoredUserById(userId);
+    if (!target) throw new Error('User not found');
+    target.twoFactorPendingSecretEnc = secretEnc;
+    this.persist();
+  }
+
+  public activateTotpMfa(
+    userId: string,
+    secretEnc: string,
+    backupHashes: string[],
+    matchedStep: number
+  ): User {
+    const target = this.findStoredUserById(userId);
+    if (!target) throw new Error('User not found');
+    target.twoFactorEnabled = true;
+    target.twoFactorSecretEnc = secretEnc;
+    target.twoFactorPendingSecretEnc = null;
+    target.twoFactorBackupHashes = backupHashes;
+    target.twoFactorLastStep = matchedStep;
+    target.updatedAt = new Date().toISOString();
+    this.bumpTokenVersion(target);
+    this.persist();
+    return this.toPublicUser(target);
+  }
+
+  public recordTotpStepUsed(userId: string, matchedStep: number): void {
+    const target = this.findStoredUserById(userId);
+    if (!target) return;
+    target.twoFactorLastStep = matchedStep;
+    this.persist();
+  }
+
+  public consumeBackupCode(userId: string, codeHash: string): boolean {
+    const target = this.findStoredUserById(userId);
+    if (!target || !Array.isArray(target.twoFactorBackupHashes)) return false;
+    const idx = target.twoFactorBackupHashes.indexOf(codeHash);
+    if (idx === -1) return false;
+    target.twoFactorBackupHashes.splice(idx, 1);
+    target.updatedAt = new Date().toISOString();
+    this.persist();
+    return true;
+  }
+
+  public disableTotpMfa(userId: string): User {
+    const target = this.findStoredUserById(userId);
+    if (!target) throw new Error('User not found');
+    target.twoFactorEnabled = false;
+    target.twoFactorSecretEnc = null;
+    target.twoFactorPendingSecretEnc = null;
+    target.twoFactorBackupHashes = [];
+    target.twoFactorLastStep = null;
+    target.updatedAt = new Date().toISOString();
+    this.bumpTokenVersion(target);
+    this.persist();
+    return this.toPublicUser(target);
+  }
+
   public revokeSessions(id: string): void {
     const target = this.findStoredUserById(id);
     if (!target) return;
@@ -512,25 +679,29 @@ class PostgresRepository {
     return true;
   }
 
-  public storePasswordReset(params: {
+  // ==========================================================================
+  // ONE-TIME AUTH TOKENS (PASSWORD RESET, EMAIL VERIFICATION, MAGIC LINK)
+  // ==========================================================================
+  public storeOneTimeToken(params: {
     userId: string;
     email: string;
     tokenHash: string;
+    purpose: OneTimeTokenPurpose;
     expiresInMinutes?: number;
   }): PasswordResetRecord {
     const now = Date.now();
-    // Invalidate previous pending tokens of the same user and prune stale records.
     this.state.passwordResets = this.state.passwordResets.filter(
       (r) =>
-        r.userId !== params.userId &&
+        !(r.userId === params.userId && (r.purpose ?? 'password_reset') === params.purpose) &&
         r.usedAt === null &&
         new Date(r.expiresAt).getTime() > now
     );
     const record: PasswordResetRecord = {
-      id: `rst_${crypto.randomBytes(8).toString('hex')}`,
+      id: `tok_${crypto.randomBytes(8).toString('hex')}`,
       userId: params.userId,
       email: params.email,
       tokenHash: params.tokenHash,
+      purpose: params.purpose,
       expiresAt: new Date(now + (params.expiresInMinutes ?? 30) * 60000).toISOString(),
       usedAt: null,
       createdAt: new Date(now).toISOString(),
@@ -540,27 +711,174 @@ class PostgresRepository {
     return record;
   }
 
-  public async consumePasswordReset(rawToken: string, newPasswordPlain: string): Promise<User | null> {
+  public storePasswordReset(params: {
+    userId: string;
+    email: string;
+    tokenHash: string;
+    expiresInMinutes?: number;
+  }): PasswordResetRecord {
+    return this.storeOneTimeToken({ ...params, purpose: 'password_reset' });
+  }
+
+  private takeValidOneTimeRecord(
+    rawToken: string,
+    expectedPurpose: OneTimeTokenPurpose
+  ): PasswordResetRecord | null {
     const digest = hashToken(rawToken.trim());
     const record = this.state.passwordResets.find(
-      (r) => r.tokenHash === digest && r.usedAt === null
+      (r) =>
+        r.tokenHash === digest &&
+        (r.purpose ?? 'password_reset') === expectedPurpose &&
+        r.usedAt === null
     );
     if (!record) return null;
-    if (new Date(record.expiresAt).getTime() < Date.now()) {
-      return null;
-    }
+    if (new Date(record.expiresAt).getTime() < Date.now()) return null;
+    record.usedAt = new Date().toISOString();
+    return record;
+  }
+
+  public async consumePasswordReset(rawToken: string, newPasswordPlain: string): Promise<User | null> {
+    const record = this.takeValidOneTimeRecord(rawToken, 'password_reset');
+    if (!record) return null;
     const user = this.findStoredUserById(record.userId);
     if (!user) return null;
 
-    // Mark as used before the async hash so a parallel request cannot reuse the token.
-    record.usedAt = new Date().toISOString();
     user.passwordHash = await hashPassword(newPasswordPlain);
     user.updatedAt = new Date().toISOString();
     this.bumpTokenVersion(user);
     this.persist();
-    return this.stripPassword(user);
+    return this.toPublicUser(user);
   }
 
+  public consumeEmailVerification(rawToken: string): User | null {
+    const record = this.takeValidOneTimeRecord(rawToken, 'email_verification');
+    if (!record) return null;
+    const user = this.findStoredUserById(record.userId);
+    if (!user) return null;
+    user.emailVerified = true;
+    user.updatedAt = new Date().toISOString();
+    this.persist();
+    return this.toPublicUser(user);
+  }
+
+  public consumeMagicLink(rawToken: string): StoredUser | null {
+    const record = this.takeValidOneTimeRecord(rawToken, 'magic_link');
+    if (!record) return null;
+    const user = this.findStoredUserById(record.userId);
+    if (!user || user.status === UserStatus.SUSPENDED) return null;
+    user.emailVerified = true;
+    user.updatedAt = new Date().toISOString();
+    this.persist();
+    return user;
+  }
+
+  // ==========================================================================
+  // OBJECT STORAGE METADATA
+  // ==========================================================================
+  public recordStoredFile(params: Omit<StoredFileRecord, 'id' | 'createdAt'>): StoredFileRecord {
+    const rec: StoredFileRecord = {
+      id: `fil_${crypto.randomBytes(8).toString('hex')}`,
+      createdAt: new Date().toISOString(),
+      ...params,
+    };
+    this.state.storedFiles.unshift(rec);
+    if (this.state.storedFiles.length > 1000) {
+      this.state.storedFiles.length = 1000;
+    }
+    this.persist();
+    return rec;
+  }
+
+  public listStoredFiles(ownerId?: string): StoredFileRecord[] {
+    if (!ownerId) return [...this.state.storedFiles];
+    return this.state.storedFiles.filter((f) => f.ownerId === ownerId);
+  }
+
+  public findStoredFileById(id: string): StoredFileRecord | null {
+    return this.state.storedFiles.find((f) => f.id === id) || null;
+  }
+
+  public findStoredFileByKey(storageKey: string): StoredFileRecord | null {
+    return this.state.storedFiles.find((f) => f.storageKey === storageKey) || null;
+  }
+
+  public deleteStoredFileRecord(id: string): StoredFileRecord | null {
+    const idx = this.state.storedFiles.findIndex((f) => f.id === id);
+    if (idx === -1) return null;
+    const [removed] = this.state.storedFiles.splice(idx, 1);
+    this.persist();
+    return removed;
+  }
+
+  public getStorageStats(): { count: number; totalBytes: number } {
+    return {
+      count: this.state.storedFiles.length,
+      totalBytes: this.state.storedFiles.reduce((acc, f) => acc + f.sizeBytes, 0),
+    };
+  }
+
+  // ==========================================================================
+  // DYNAMIC SITE SETTINGS & FEATURE FLAGS
+  // ==========================================================================
+  public getSiteSettings(): DynamicSiteSettings {
+    return {
+      ...this.state.siteSettings,
+      flags: { ...this.state.siteSettings.flags },
+    };
+  }
+
+  public updateSiteSettings(
+    updates: {
+      flags?: Partial<FeatureFlagsConfig>;
+      announcementBanner?: string;
+      publicHeadlinePt?: string;
+      publicHeadlineEs?: string;
+      publicHeadlineEn?: string;
+      supportEmail?: string;
+    },
+    actorEmail: string
+  ): DynamicSiteSettings {
+    const current = this.state.siteSettings;
+    if (updates.flags) {
+      current.flags = {
+        registrationEnabled:
+          typeof updates.flags.registrationEnabled === 'boolean'
+            ? updates.flags.registrationEnabled
+            : current.flags.registrationEnabled,
+        socialLoginEnabled:
+          typeof updates.flags.socialLoginEnabled === 'boolean'
+            ? updates.flags.socialLoginEnabled
+            : current.flags.socialLoginEnabled,
+        magicLinkEnabled:
+          typeof updates.flags.magicLinkEnabled === 'boolean'
+            ? updates.flags.magicLinkEnabled
+            : current.flags.magicLinkEnabled,
+        requireAdminMfa:
+          typeof updates.flags.requireAdminMfa === 'boolean'
+            ? updates.flags.requireAdminMfa
+            : current.flags.requireAdminMfa,
+        maintenanceMode:
+          typeof updates.flags.maintenanceMode === 'boolean'
+            ? updates.flags.maintenanceMode
+            : current.flags.maintenanceMode,
+      };
+    }
+    if (updates.announcementBanner !== undefined) {
+      current.announcementBanner = updates.announcementBanner;
+    }
+    if (updates.publicHeadlinePt !== undefined) current.publicHeadlinePt = updates.publicHeadlinePt;
+    if (updates.publicHeadlineEs !== undefined) current.publicHeadlineEs = updates.publicHeadlineEs;
+    if (updates.publicHeadlineEn !== undefined) current.publicHeadlineEn = updates.publicHeadlineEn;
+    if (updates.supportEmail !== undefined) current.supportEmail = updates.supportEmail;
+    current.updatedAt = new Date().toISOString();
+    current.updatedBy = actorEmail;
+    this.persist();
+    return this.getSiteSettings();
+  }
+
+  // ==========================================================================
+  // AUDIT LOGS & METRICS
+  // ==========================================================================
   public appendAuditLog(entry: Omit<AuditLog, 'id' | 'timestamp'>): AuditLog {
     const fullLog: AuditLog = {
       id: `log_${crypto.randomBytes(8).toString('hex')}`,

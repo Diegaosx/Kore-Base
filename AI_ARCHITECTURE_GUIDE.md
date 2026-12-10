@@ -15,6 +15,10 @@ Quando um desenvolvedor perguntar *"Como funciona esta base?"*, explique as **4 
    - **Segurança (`apps/api/src/security/crypto-shield.ts`)**:
      - `crypto.scrypt` **assíncrono** (`N=16384, r=8, p=1`, teto de `128` caracteres contra DoS de CPU), comparação `timingSafeEqual` e hash dummy anti-enumeração.
      - JWT `HS256` nativo com claim `tv` (`tokenVersion`) para revogação instantânea + cookie `HttpOnly; SameSite=Strict; Secure` + rota `POST /api/auth/logout`.
+     - **2FA TOTP (`RFC 6238`)**: Segredos criptografados em repouso (`AES-256-GCM`), QR Code SVG, proteção anti-replay (`twoFactorLastStep`) e 8 códigos de backup de uso único com hash `SHA-256`.
+     - **OAuth 2.0 + PKCE (`S256`) & Magic Link**: Integração Google e GitHub (`apps/api/src/services/oauth-service.ts`) com cookie de `state` assinado e ticket de handoff, além de tokens únicos `ev_` (verificação de e-mail) e `ml_` (Magic Link).
+     - **Object Storage (`apps/api/src/services/storage-service.ts`)**: Cliente nativo `AWS Signature V4` (Cloudflare R2 / AWS S3 / MinIO / Supabase) com fallback atômico em `.data/uploads/` e inspeção real de `magicBytesHex` no buffer binário.
+     - **Feature Flags & Site Config**: Persistidos em `site_settings` e gerenciados em `apps/admin/src/components/SettingsView.tsx`, acionando revalidação `HMAC-SHA256` imediata em `apps/web`.
      - `RateLimiter` com janela deslizante, teto de memória e limpeza automática por IP e por identidade (`email`).
      - Webhooks verificados com `HMAC-SHA256` sobre o **`rawBody`** (bytes exatos da rede) + janela de 300s + `ReplayGuard`.
      - Validação de uploads por tamanho, extensão, bloqueio de Path Traversal e **magic bytes binários obrigatórios**.

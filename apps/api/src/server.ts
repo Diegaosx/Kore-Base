@@ -3,12 +3,14 @@ import compression from 'compression';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import QRCode from 'qrcode';
 import { env } from './config/env';
 import {
   signJwt,
   verifyJwt,
   sanitizeInput,
   generateRecoveryToken,
+  generatePrefixedToken,
   generateStrongPassword,
   signWebhookPayload,
   verifyWebhookSignature,
@@ -24,11 +26,27 @@ import {
   maskEmail,
   PASSWORD_MAX_LENGTH,
   JwtClaims,
+  encryptSecretAtRest,
+  decryptSecretAtRest,
+  generateTotpSecret,
+  buildOtpAuthUri,
+  verifyTotpCode,
+  generateBackupCodes,
+  hashBackupCode,
+  signPurposeToken,
+  verifyPurposeToken,
+  generatePkcePair,
 } from './security/crypto-shield';
-import { dbRepo } from './db/repository';
+import { dbRepo, StoredUser } from './db/repository';
 import { queueCacheManager } from './infra/queue-cache';
 import { executeLlmPrompt } from './services/llm-gateway';
 import { mailService } from './services/mail-service';
+import { storageService } from './services/storage-service';
+import {
+  isOAuthProviderConfigured,
+  buildOAuthAuthorizationUrl,
+  exchangeOAuthCodeForProfile,
+} from './services/oauth-service';
 import { renderNotFoundHtml } from './seo/seo-geo';
 import {
   UserRole,
@@ -37,6 +55,8 @@ import {
   InfrastructureStatus,
   LLMProviderId,
   PublicPlatformStatus,
+  OAuthProviderId,
+  PublicAuthConfig,
 } from '@kore-base/shared';
 
 interface AuthenticatedRequest extends Request {
@@ -47,9 +67,17 @@ interface AuthenticatedRequest extends Request {
 }
 
 const SESSION_COOKIE_NAME = 'kore_session';
+const OAUTH_STATE_COOKIE = 'kore_oauth_state';
 const WEBHOOK_TOLERANCE_SECONDS = 300;
 const MAX_QUEUE_PAYLOAD_BYTES = 8192;
-const VALID_ADMIN_SPA_PATHS = new Set(['/', '/login', '/dashboard', '/users', '/profile']);
+const VALID_ADMIN_SPA_PATHS = new Set([
+  '/',
+  '/login',
+  '/dashboard',
+  '/users',
+  '/settings',
+  '/profile',
+]);
 
 const globalRateLimiter = new RateLimiter(env.RATE_LIMIT_WINDOW_MS, env.RATE_LIMIT_MAX_REQUESTS);
 const authRateLimiter = new RateLimiter(env.RATE_LIMIT_WINDOW_MS, env.AUTH_RATE_LIMIT_MAX_REQUESTS);
@@ -58,6 +86,7 @@ const authIdentityLimiter = new RateLimiter(
   env.AUTH_IDENTITY_MAX_ATTEMPTS
 );
 const webhookReplayGuard = new ReplayGuard(WEBHOOK_TOLERANCE_SECONDS * 1000);
+const purposeTokenReplayGuard = new ReplayGuard(10 * 60 * 1000);
 
 function getClientIp(req: Request): string {
   return req.ip || req.socket.remoteAddress || '127.0.0.1';
@@ -100,7 +129,7 @@ function setSessionCookie(res: Response, token: string): void {
   if (env.IS_PRODUCTION) {
     parts.push('Secure');
   }
-  res.setHeader('Set-Cookie', parts.join('; '));
+  res.append('Set-Cookie', parts.join('; '));
 }
 
 function clearSessionCookie(res: Response): void {
@@ -114,7 +143,35 @@ function clearSessionCookie(res: Response): void {
   if (env.IS_PRODUCTION) {
     parts.push('Secure');
   }
-  res.setHeader('Set-Cookie', parts.join('; '));
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function setOAuthStateCookie(res: Response, signedStateToken: string): void {
+  const parts = [
+    `${OAUTH_STATE_COOKIE}=${encodeURIComponent(signedStateToken)}`,
+    'HttpOnly',
+    'Path=/api/auth/oauth',
+    'Max-Age=600',
+    'SameSite=Lax',
+  ];
+  if (env.IS_PRODUCTION) {
+    parts.push('Secure');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearOAuthStateCookie(res: Response): void {
+  const parts = [
+    `${OAUTH_STATE_COOKIE}=`,
+    'HttpOnly',
+    'Path=/api/auth/oauth',
+    'Max-Age=0',
+    'SameSite=Lax',
+  ];
+  if (env.IS_PRODUCTION) {
+    parts.push('Secure');
+  }
+  res.append('Set-Cookie', parts.join('; '));
 }
 
 function isOriginAllowed(originHeader: string, req: Request): boolean {
@@ -127,6 +184,42 @@ function isOriginAllowed(originHeader: string, req: Request): boolean {
 
 function invalidateDashboardCache(): void {
   queueCacheManager.deleteCacheByPrefix('dashboard:summary:');
+}
+
+async function dispatchPublicWebRevalidation(
+  paths: string[],
+  triggeredBy: string
+): Promise<{ webDelivered: boolean; webStatus: number }> {
+  queueCacheManager.deleteCache('public:platform:status');
+  if (!env.REVALIDATE_WEBHOOK_URL) {
+    return { webDelivered: false, webStatus: 0 };
+  }
+  const rawPayload = Buffer.from(
+    JSON.stringify({
+      event: 'content.revalidated',
+      paths,
+      triggeredBy,
+      timestamp: new Date().toISOString(),
+    }),
+    'utf8'
+  );
+  const timestampSec = Math.floor(Date.now() / 1000);
+  const signature = signWebhookPayload(rawPayload, env.WEBHOOK_SECRET, timestampSec);
+  try {
+    const response = await fetch(env.REVALIDATE_WEBHOOK_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Webhook-Signature': signature,
+        'X-Webhook-Timestamp': String(timestampSec),
+      },
+      body: rawPayload,
+      signal: AbortSignal.timeout(5000),
+    });
+    return { webDelivered: response.ok, webStatus: response.status };
+  } catch {
+    return { webDelivered: false, webStatus: 0 };
+  }
 }
 
 async function startServer() {
@@ -146,7 +239,6 @@ async function startServer() {
     req.requestId = reqId;
     res.setHeader('X-Request-Id', reqId);
 
-    // Core API & Admin Console origins must never be indexed by search engines or AI crawlers
     res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -169,7 +261,7 @@ async function startServer() {
         "default-src 'self'",
         "script-src 'self'",
         "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' data: blob:",
+        "img-src 'self' data: blob: https:",
         "font-src 'self' data:",
         "connect-src 'self'",
         "manifest-src 'self'",
@@ -201,14 +293,22 @@ async function startServer() {
   app.get('/healthz', healthHandler);
   app.get('/api/health', healthHandler);
 
-  app.use(
-    express.json({
-      limit: '256kb',
-      verify: (req, _res, buf) => {
-        (req as AuthenticatedRequest).rawBody = Buffer.from(buf);
-      },
-    })
-  );
+  // Larger JSON body limit exclusively for Base64-encoded file uploads (/api/storage/upload)
+  const uploadJsonParser = express.json({ limit: '8mb' });
+  const defaultJsonParser = express.json({
+    limit: '256kb',
+    verify: (req, _res, buf) => {
+      (req as AuthenticatedRequest).rawBody = Buffer.from(buf);
+    },
+  });
+
+  app.use((req, res, next) => {
+    if (req.path === '/api/storage/upload') {
+      uploadJsonParser(req, res, next);
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   // ==========================================================================
   // 3. STRICT CORS & RATE LIMITING
@@ -227,7 +327,7 @@ async function startServer() {
         res.status(403).json({ error: 'Origin not allowed by CORS policy' });
         return;
       }
-      res.setHeader('Access-Control-Allow-Origin', isPublicRead ? origin : origin);
+      res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       if (!isPublicRead) {
         res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -276,30 +376,80 @@ async function startServer() {
   });
 
   // ==========================================================================
-  // 4. PUBLIC READ-ONLY CONTRACT FOR DECOUPLED FRONTENDS (apps/web)
+  // 4. PUBLIC ENDPOINTS (SITE STATUS, AUTH CAPABILITIES, LOCAL UPLOADS)
   // ==========================================================================
   app.get('/api/public/status', (_req: Request, res: Response) => {
     const cacheKey = 'public:platform:status';
     let snapshot = queueCacheManager.getCache<PublicPlatformStatus>(cacheKey);
     if (!snapshot) {
+      const settings = dbRepo.getSiteSettings();
       snapshot = {
         name: 'Kore Base',
-        version: '2.0.0',
-        status: 'operational',
+        version: '2.1.0',
+        status: settings.flags.maintenanceMode ? 'maintenance' : 'operational',
         locales: ['pt-BR', 'es', 'en'],
         capabilities: [
-          'RBAC Admin & Client Console',
-          'Revocable HS256 JWT + HttpOnly Session',
+          'TOTP 2FA + Backup Codes & OAuth 2.0 PKCE',
+          'Passwordless Magic Link & Email Verification',
+          'S3 / Cloudflare R2 / Local Object Storage',
+          'Real-Time Feature Flags & HMAC Cache Purge',
           'Server-Side Multi-LLM Gateway',
-          'PostgreSQL 16+ & Optional Redis/BullMQ',
-          'HMAC-SHA256 On-Demand Cache Revalidation',
         ],
-        updatedAt: new Date().toISOString(),
+        announcementBanner: settings.announcementBanner,
+        headlines: {
+          'pt-BR': settings.publicHeadlinePt,
+          es: settings.publicHeadlineEs,
+          en: settings.publicHeadlineEn,
+        },
+        supportEmail: settings.supportEmail,
+        updatedAt: settings.updatedAt,
       };
       queueCacheManager.setCache(cacheKey, snapshot, 15);
     }
     res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
     res.json(snapshot);
+  });
+
+  app.get('/api/auth/public-config', (_req: Request, res: Response) => {
+    const settings = dbRepo.getSiteSettings();
+    const config: PublicAuthConfig = {
+      flags: settings.flags,
+      oauth: {
+        google: {
+          configured: isOAuthProviderConfigured('google'),
+          devSandboxAvailable: env.OAUTH_DEV_SANDBOX,
+        },
+        github: {
+          configured: isOAuthProviderConfigured('github'),
+          devSandboxAvailable: env.OAUTH_DEV_SANDBOX,
+        },
+      },
+    };
+    res.json(config);
+  });
+
+  app.get('/api/public/uploads/:key', (req: Request, res: Response) => {
+    const storageKey = String(req.params.key || '');
+    const record = dbRepo.findStoredFileByKey(storageKey);
+    const localPath = storageService.resolveLocalFilePath(storageKey);
+    if (!localPath) {
+      res.status(404).json({ error: 'Object not found' });
+      return;
+    }
+    const mimeType = record?.mimeType || 'application/octet-stream';
+    const isInlineImage = mimeType.startsWith('image/');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      isInlineImage
+        ? 'inline'
+        : `attachment; filename="${(record?.originalName || storageKey).replace(/"/g, '')}"`
+    );
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(localPath);
   });
 
   // ==========================================================================
@@ -390,8 +540,100 @@ async function startServer() {
     next();
   };
 
+  /**
+   * Central post-primary-auth gate: enforces maintenance mode, challenges for 2FA if enabled on the account,
+   * or issues the final session JWT + HttpOnly cookie.
+   */
+  function issueSessionOrMfaChallenge(params: {
+    res: Response;
+    stored: StoredUser;
+    ip: string;
+    source: 'password' | 'oauth_google' | 'oauth_github' | 'magic_link';
+    resource: string;
+    startMs: number;
+  }): void {
+    const { res, stored, ip, source, resource, startMs } = params;
+    const settings = dbRepo.getSiteSettings();
+
+    if (settings.flags.maintenanceMode && stored.role !== UserRole.ADMIN) {
+      res.status(503).json({
+        error: 'Maintenance mode active: sign-in is temporarily restricted to administrators.',
+      });
+      return;
+    }
+
+    if (stored.twoFactorEnabled && stored.twoFactorSecretEnc) {
+      const mfaChallengeToken = signPurposeToken(
+        'mfa_challenge',
+        { sub: stored.id, src: source },
+        env.JWT_SECRET,
+        300
+      );
+      dbRepo.appendAuditLog({
+        actorId: stored.id,
+        actorEmail: stored.email,
+        actorRole: stored.role,
+        action: 'AUTH_MFA_CHALLENGE_ISSUED',
+        category: 'auth',
+        resource,
+        status: 'success',
+        ipAddress: ip,
+        latencyMs: Date.now() - startMs,
+        metadata: { source },
+      });
+      res.json({
+        mfaRequired: true,
+        mfaChallengeToken,
+      });
+      return;
+    }
+
+    authIdentityLimiter.reset(`login:${stored.email}`);
+    const verifiedUser = dbRepo.recordSuccessfulLogin(stored.id)!;
+    const token = signJwt(
+      {
+        sub: verifiedUser.id,
+        email: verifiedUser.email,
+        role: verifiedUser.role,
+        tv: stored.tokenVersion ?? 0,
+      },
+      env.JWT_SECRET,
+      env.JWT_EXPIRES_IN_SECONDS
+    );
+
+    setSessionCookie(res, token);
+    invalidateDashboardCache();
+    dbRepo.appendAuditLog({
+      actorId: verifiedUser.id,
+      actorEmail: verifiedUser.email,
+      actorRole: verifiedUser.role,
+      action: `AUTH_LOGIN_${source.toUpperCase()}`,
+      category: 'auth',
+      resource,
+      status: 'success',
+      ipAddress: ip,
+      latencyMs: Date.now() - startMs,
+      metadata: {
+        role: verifiedUser.role,
+        requireAdminMfaPolicy:
+          settings.flags.requireAdminMfa &&
+          verifiedUser.role === UserRole.ADMIN &&
+          !verifiedUser.twoFactorEnabled,
+      },
+    });
+
+    res.json({
+      token,
+      user: verifiedUser,
+      requireAdminMfaSetup:
+        settings.flags.requireAdminMfa &&
+        verifiedUser.role === UserRole.ADMIN &&
+        !verifiedUser.twoFactorEnabled,
+    });
+  }
+
   // ==========================================================================
-  // 6. AUTHENTICATION, LOGOUT & PASSWORD RECOVERY ROUTES
+  // 6. AUTHENTICATION, 2FA, OAUTH PKCE, MAGIC LINK & VERIFICATION ROUTES
   // ==========================================================================
   app.post(
     '/api/auth/login',
@@ -455,43 +697,132 @@ async function startServer() {
         return;
       }
 
-      authIdentityLimiter.reset(`login:${email}`);
-      const verifiedUser = dbRepo.recordSuccessfulLogin(stored.id)!;
-      const token = signJwt(
-        {
-          sub: verifiedUser.id,
-          email: verifiedUser.email,
-          role: verifiedUser.role,
-          tv: stored.tokenVersion ?? 0,
-        },
-        env.JWT_SECRET,
-        env.JWT_EXPIRES_IN_SECONDS
-      );
-
-      setSessionCookie(res, token);
-      invalidateDashboardCache();
-      dbRepo.appendAuditLog({
-        actorId: verifiedUser.id,
-        actorEmail: verifiedUser.email,
-        actorRole: verifiedUser.role,
-        action: 'AUTH_LOGIN_SUCCESS',
-        category: 'auth',
+      issueSessionOrMfaChallenge({
+        res,
+        stored,
+        ip,
+        source: 'password',
         resource: '/api/auth/login',
-        status: 'success',
-        ipAddress: ip,
-        latencyMs: Date.now() - start,
-        metadata: { role: verifiedUser.role },
+        startMs: start,
       });
-
-      res.json({ token, user: verifiedUser });
     })
   );
+
+  // TOTP 2FA + Single-Use Backup Code Verification during Sign-In
+  app.post('/api/auth/2fa/verify-login', (req: AuthenticatedRequest, res: Response) => {
+    const start = Date.now();
+    const ip = getClientIp(req);
+    const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+    const code = sanitizeInput(req.body?.code, 32);
+
+    const challenge = verifyPurposeToken<{ sub: string; src: string }>(
+      challengeToken,
+      'mfa_challenge',
+      env.JWT_SECRET
+    );
+    if (!challenge || !code) {
+      res.status(401).json({ error: 'Invalid or expired 2FA challenge. Please sign in again.' });
+      return;
+    }
+
+    const stored = dbRepo.findStoredUserById(challenge.sub);
+    if (!stored || stored.status === UserStatus.SUSPENDED || !stored.twoFactorEnabled || !stored.twoFactorSecretEnc) {
+      res.status(401).json({ error: '2FA verification unavailable for this account' });
+      return;
+    }
+
+    const identityCheck = authIdentityLimiter.consume(`mfa:${stored.email}`);
+    if (!identityCheck.allowed) {
+      res.setHeader('Retry-After', String(identityCheck.retryAfterSeconds));
+      res.status(429).json({
+        error: `Too many 2FA attempts. Try again in ${identityCheck.retryAfterSeconds}s.`,
+      });
+      return;
+    }
+
+    const secretBase32 = decryptSecretAtRest(stored.twoFactorSecretEnc, env.JWT_SECRET);
+    if (!secretBase32) {
+      res.status(500).json({ error: 'Could not decrypt 2FA secret' });
+      return;
+    }
+
+    let verifiedBy: 'totp' | 'backup_code' | null = null;
+    const totpCheck = verifyTotpCode(secretBase32, code, Date.now(), stored.twoFactorLastStep);
+    if (totpCheck.valid && totpCheck.matchedStep !== undefined) {
+      dbRepo.recordTotpStepUsed(stored.id, totpCheck.matchedStep);
+      verifiedBy = 'totp';
+    } else if (dbRepo.consumeBackupCode(stored.id, hashBackupCode(code))) {
+      verifiedBy = 'backup_code';
+    }
+
+    if (!verifiedBy) {
+      dbRepo.appendAuditLog({
+        actorId: stored.id,
+        actorEmail: stored.email,
+        actorRole: stored.role,
+        action: 'AUTH_2FA_FAILED',
+        category: 'security',
+        resource: '/api/auth/2fa/verify-login',
+        status: 'warning',
+        ipAddress: ip,
+        latencyMs: Date.now() - start,
+        metadata: {},
+      });
+      res.status(401).json({ error: 'Invalid 2FA code or already-used backup code' });
+      return;
+    }
+
+    if (!purposeTokenReplayGuard.checkAndRemember(`mfa_jti:${challenge.jti}`)) {
+      res.status(401).json({ error: '2FA challenge already consumed' });
+      return;
+    }
+
+    authIdentityLimiter.reset(`mfa:${stored.email}`);
+    authIdentityLimiter.reset(`login:${stored.email}`);
+    const verifiedUser = dbRepo.recordSuccessfulLogin(stored.id)!;
+    const token = signJwt(
+      {
+        sub: verifiedUser.id,
+        email: verifiedUser.email,
+        role: verifiedUser.role,
+        tv: stored.tokenVersion ?? 0,
+      },
+      env.JWT_SECRET,
+      env.JWT_EXPIRES_IN_SECONDS
+    );
+
+    setSessionCookie(res, token);
+    invalidateDashboardCache();
+    dbRepo.appendAuditLog({
+      actorId: verifiedUser.id,
+      actorEmail: verifiedUser.email,
+      actorRole: verifiedUser.role,
+      action: 'AUTH_2FA_VERIFIED',
+      category: 'auth',
+      resource: '/api/auth/2fa/verify-login',
+      status: 'success',
+      ipAddress: ip,
+      latencyMs: Date.now() - start,
+      metadata: { method: verifiedBy, primarySource: challenge.src },
+    });
+
+    res.json({ token, user: verifiedUser });
+  });
 
   app.post(
     '/api/auth/register',
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const start = Date.now();
       const ip = getClientIp(req);
+      const settings = dbRepo.getSiteSettings();
+
+      if (!settings.flags.registrationEnabled || settings.flags.maintenanceMode) {
+        res.status(403).json({
+          error: 'Public account registration is currently disabled.',
+        });
+        return;
+      }
+
       const name = sanitizeInput(req.body?.name, 120);
       const email = sanitizeInput(req.body?.email, 160).toLowerCase();
       const department = sanitizeInput(req.body?.department || 'Operations', 100);
@@ -540,7 +871,26 @@ async function startServer() {
           status: UserStatus.ACTIVE,
           locale,
           department,
+          emailVerified: false,
         });
+
+        // Automatically dispatch Email Verification token
+        const { rawToken: verifyToken, tokenHash } = generatePrefixedToken('ev');
+        dbRepo.storeOneTimeToken({
+          userId: user.id,
+          email: user.email,
+          tokenHash,
+          purpose: 'email_verification',
+          expiresInMinutes: 30,
+        });
+        void mailService
+          .sendEmailVerification({
+            to: user.email,
+            userName: user.name,
+            rawToken: verifyToken,
+            verifyUrl: `${env.ADMIN_URL}/?verify_email=${encodeURIComponent(verifyToken)}`,
+          })
+          .catch(() => undefined);
 
         const token = signJwt(
           { sub: user.id, email: user.email, role: user.role, tv: 0 },
@@ -563,12 +913,409 @@ async function startServer() {
           metadata: { department: user.department },
         });
 
-        res.status(201).json({ token, user });
+        res.status(201).json({
+          token,
+          user,
+          ...(env.AUTH_DEV_TOKEN_PREVIEW ? { devVerificationToken: verifyToken } : {}),
+        });
       } catch {
         res
           .status(400)
           .json({ error: 'Unable to complete registration with the provided details' });
       }
+    })
+  );
+
+  // Email Verification Endpoints
+  app.post('/api/profile/send-verification', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const start = Date.now();
+    const user = dbRepo.findUserById(req.auth!.sub);
+    if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (user.emailVerified) {
+      res.json({ dispatched: false, alreadyVerified: true });
+      return;
+    }
+
+    const { rawToken, tokenHash } = generatePrefixedToken('ev');
+    dbRepo.storeOneTimeToken({
+      userId: user.id,
+      email: user.email,
+      tokenHash,
+      purpose: 'email_verification',
+      expiresInMinutes: 30,
+    });
+
+    void mailService
+      .sendEmailVerification({
+        to: user.email,
+        userName: user.name,
+        rawToken,
+        verifyUrl: `${env.ADMIN_URL}/?verify_email=${encodeURIComponent(rawToken)}`,
+      })
+      .catch(() => undefined);
+
+    dbRepo.appendAuditLog({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      action: 'EMAIL_VERIFICATION_SENT',
+      category: 'mail',
+      resource: '/api/profile/send-verification',
+      status: 'success',
+      ipAddress: getClientIp(req),
+      latencyMs: Date.now() - start,
+      metadata: {},
+    });
+
+    res.json({
+      dispatched: true,
+      ...(env.AUTH_DEV_TOKEN_PREVIEW ? { devPreviewToken: rawToken } : {}),
+    });
+  });
+
+  app.post('/api/auth/verify-email', (req: AuthenticatedRequest, res: Response) => {
+    const start = Date.now();
+    const rawToken = sanitizeInput(req.body?.token, 160);
+    if (!rawToken) {
+      res.status(400).json({ error: 'Verification token is required' });
+      return;
+    }
+    const updatedUser = dbRepo.consumeEmailVerification(rawToken);
+    if (!updatedUser) {
+      res.status(400).json({ error: 'Invalid or expired email verification token' });
+      return;
+    }
+    dbRepo.appendAuditLog({
+      actorId: updatedUser.id,
+      actorEmail: updatedUser.email,
+      actorRole: updatedUser.role,
+      action: 'AUTH_EMAIL_VERIFIED',
+      category: 'auth',
+      resource: '/api/auth/verify-email',
+      status: 'success',
+      ipAddress: getClientIp(req),
+      latencyMs: Date.now() - start,
+      metadata: {},
+    });
+    res.json({ verified: true, user: updatedUser });
+  });
+
+  // Passwordless Magic Link Endpoints
+  app.post('/api/auth/magic-link/request', (req: AuthenticatedRequest, res: Response) => {
+    const start = Date.now();
+    const ip = getClientIp(req);
+    const settings = dbRepo.getSiteSettings();
+    if (!settings.flags.magicLinkEnabled) {
+      res.status(403).json({ error: 'Magic Link authentication is currently disabled' });
+      return;
+    }
+
+    const email = sanitizeInput(req.body?.email, 160).toLowerCase();
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Valid email is required' });
+      return;
+    }
+
+    const identityCheck = authIdentityLimiter.consume(`magic:${email}`);
+    if (!identityCheck.allowed) {
+      res.setHeader('Retry-After', String(identityCheck.retryAfterSeconds));
+      res.status(429).json({
+        error: `Too many Magic Link requests. Try again in ${identityCheck.retryAfterSeconds}s.`,
+      });
+      return;
+    }
+
+    const user = dbRepo.findStoredUserByEmail(email);
+    if (!user || user.status === UserStatus.SUSPENDED) {
+      dbRepo.appendAuditLog({
+        actorId: user?.id ?? null,
+        actorEmail: user ? user.email : maskEmail(email),
+        actorRole: 'anonymous',
+        action: 'AUTH_MAGIC_LINK_UNKNOWN_OR_SUSPENDED',
+        category: 'mail',
+        resource: '/api/auth/magic-link/request',
+        status: 'warning',
+        ipAddress: ip,
+        latencyMs: Date.now() - start,
+        metadata: {},
+      });
+      res.json({
+        dispatched: true,
+        ...(env.AUTH_DEV_TOKEN_PREVIEW ? { devPreviewToken: null } : {}),
+      });
+      return;
+    }
+
+    const { rawToken, tokenHash } = generatePrefixedToken('ml');
+    dbRepo.storeOneTimeToken({
+      userId: user.id,
+      email: user.email,
+      tokenHash,
+      purpose: 'magic_link',
+      expiresInMinutes: 15,
+    });
+
+    void mailService
+      .sendMagicLinkEmail({
+        to: user.email,
+        userName: user.name,
+        rawToken,
+        magicUrl: `${env.ADMIN_URL}/?magic_token=${encodeURIComponent(rawToken)}`,
+      })
+      .then((delivery) => {
+        dbRepo.appendAuditLog({
+          actorId: user.id,
+          actorEmail: user.email,
+          actorRole: user.role,
+          action: 'AUTH_MAGIC_LINK_DISPATCHED',
+          category: 'mail',
+          resource: '/api/auth/magic-link/request',
+          status: 'success',
+          ipAddress: ip,
+          latencyMs: Date.now() - start,
+          metadata: { provider: delivery.provider, status: delivery.status },
+        });
+      })
+      .catch(() => undefined);
+
+    res.json({
+      dispatched: true,
+      ...(env.AUTH_DEV_TOKEN_PREVIEW ? { devPreviewToken: rawToken } : {}),
+    });
+  });
+
+  app.post('/api/auth/magic-link/verify', (req: AuthenticatedRequest, res: Response) => {
+    const start = Date.now();
+    const ip = getClientIp(req);
+    const settings = dbRepo.getSiteSettings();
+    if (!settings.flags.magicLinkEnabled) {
+      res.status(403).json({ error: 'Magic Link authentication is currently disabled' });
+      return;
+    }
+
+    const rawToken = sanitizeInput(req.body?.token, 160);
+    if (!rawToken) {
+      res.status(400).json({ error: 'Magic Link token is required' });
+      return;
+    }
+
+    const stored = dbRepo.consumeMagicLink(rawToken);
+    if (!stored) {
+      dbRepo.appendAuditLog({
+        actorId: null,
+        actorEmail: 'anonymous',
+        actorRole: 'anonymous',
+        action: 'AUTH_MAGIC_LINK_INVALID',
+        category: 'security',
+        resource: '/api/auth/magic-link/verify',
+        status: 'error',
+        ipAddress: ip,
+        latencyMs: Date.now() - start,
+        metadata: {},
+      });
+      res.status(400).json({ error: 'Invalid or expired Magic Link token' });
+      return;
+    }
+
+    issueSessionOrMfaChallenge({
+      res,
+      stored,
+      ip,
+      source: 'magic_link',
+      resource: '/api/auth/magic-link/verify',
+      startMs: start,
+    });
+  });
+
+  // OAuth 2.0 + PKCE (Google & GitHub)
+  app.get('/api/auth/oauth/:provider/start', (req: Request, res: Response) => {
+    const provider = req.params.provider as OAuthProviderId;
+    if (provider !== 'google' && provider !== 'github') {
+      res.status(400).json({ error: 'Unsupported OAuth provider' });
+      return;
+    }
+    const settings = dbRepo.getSiteSettings();
+    if (!settings.flags.socialLoginEnabled) {
+      res.status(403).json({ error: 'Social login is disabled by policy' });
+      return;
+    }
+    if (!isOAuthProviderConfigured(provider)) {
+      res.status(501).json({
+        error: `${provider} OAuth credentials are not configured in .env`,
+      });
+      return;
+    }
+
+    const state = crypto.randomBytes(24).toString('base64url');
+    const { codeVerifier, codeChallenge } = generatePkcePair();
+    const signedState = signPurposeToken(
+      'oauth_state',
+      { provider, state, codeVerifier },
+      env.JWT_SECRET,
+      600
+    );
+    setOAuthStateCookie(res, signedState);
+    res.redirect(302, buildOAuthAuthorizationUrl({ provider, state, codeChallenge }));
+  });
+
+  app.get(
+    '/api/auth/oauth/:provider/callback',
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const provider = req.params.provider as OAuthProviderId;
+      if (provider !== 'google' && provider !== 'github') {
+        res.redirect(302, `${env.ADMIN_URL}/?oauth_error=unsupported_provider`);
+        return;
+      }
+
+      const cookies = parseCookies(req.headers.cookie);
+      const rawStateCookie = cookies[OAUTH_STATE_COOKIE] || '';
+      clearOAuthStateCookie(res);
+
+      const stateClaims = verifyPurposeToken<{
+        provider: OAuthProviderId;
+        state: string;
+        codeVerifier: string;
+      }>(rawStateCookie, 'oauth_state', env.JWT_SECRET);
+
+      const queryState = typeof req.query.state === 'string' ? req.query.state : '';
+      const code = typeof req.query.code === 'string' ? req.query.code : '';
+
+      if (
+        !stateClaims ||
+        stateClaims.provider !== provider ||
+        !queryState ||
+        stateClaims.state !== queryState ||
+        !code
+      ) {
+        res.redirect(302, `${env.ADMIN_URL}/?oauth_error=invalid_state`);
+        return;
+      }
+
+      const settings = dbRepo.getSiteSettings();
+      if (!settings.flags.socialLoginEnabled) {
+        res.redirect(302, `${env.ADMIN_URL}/?oauth_error=social_disabled`);
+        return;
+      }
+
+      try {
+        const profile = await exchangeOAuthCodeForProfile({
+          provider,
+          code,
+          codeVerifier: stateClaims.codeVerifier,
+        });
+
+        const linked = await dbRepo.findOrLinkOAuthUser({
+          provider,
+          email: profile.email,
+          name: profile.name,
+          avatarUrl: profile.avatarUrl,
+          allowCreate: settings.flags.registrationEnabled && !settings.flags.maintenanceMode,
+        });
+
+        if (!linked || linked.stored.status === UserStatus.SUSPENDED) {
+          res.redirect(302, `${env.ADMIN_URL}/?oauth_error=account_unavailable`);
+          return;
+        }
+
+        const handoffTicket = signPurposeToken(
+          'oauth_handoff',
+          { sub: linked.stored.id, provider },
+          env.JWT_SECRET,
+          60
+        );
+        res.redirect(
+          302,
+          `${env.ADMIN_URL}/?oauth_ticket=${encodeURIComponent(handoffTicket)}`
+        );
+      } catch {
+        res.redirect(302, `${env.ADMIN_URL}/?oauth_error=exchange_failed`);
+      }
+    })
+  );
+
+  app.post('/api/auth/oauth/exchange', (req: AuthenticatedRequest, res: Response) => {
+    const start = Date.now();
+    const ticket = typeof req.body?.ticket === 'string' ? req.body.ticket : '';
+    const claims = verifyPurposeToken<{ sub: string; provider: OAuthProviderId }>(
+      ticket,
+      'oauth_handoff',
+      env.JWT_SECRET
+    );
+    if (!claims || !purposeTokenReplayGuard.checkAndRemember(`oauth_ticket:${claims.jti}`)) {
+      res.status(401).json({ error: 'Invalid or expired OAuth sign-in ticket' });
+      return;
+    }
+
+    const stored = dbRepo.findStoredUserById(claims.sub);
+    if (!stored || stored.status === UserStatus.SUSPENDED) {
+      res.status(403).json({ error: 'Account unavailable' });
+      return;
+    }
+
+    issueSessionOrMfaChallenge({
+      res,
+      stored,
+      ip: getClientIp(req),
+      source: claims.provider === 'google' ? 'oauth_google' : 'oauth_github',
+      resource: '/api/auth/oauth/exchange',
+      startMs: start,
+    });
+  });
+
+  // Zero-config Local Development OAuth Sandbox (strictly disabled in production)
+  app.post(
+    '/api/auth/oauth/dev-simulate',
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      if (env.IS_PRODUCTION || !env.OAUTH_DEV_SANDBOX) {
+        res.status(403).json({ error: 'OAuth development sandbox is disabled in production' });
+        return;
+      }
+
+      const settings = dbRepo.getSiteSettings();
+      if (!settings.flags.socialLoginEnabled) {
+        res.status(403).json({ error: 'Social login is currently disabled by Feature Flag' });
+        return;
+      }
+
+      const provider: OAuthProviderId = req.body?.provider === 'github' ? 'github' : 'google';
+      const defaultEmail =
+        provider === 'google' ? 'oauth.google@kore.dev' : 'oauth.github@kore.dev';
+      const email = sanitizeInput(req.body?.email || defaultEmail, 160).toLowerCase();
+      const name = sanitizeInput(
+        req.body?.name || (provider === 'google' ? 'Marina Google OAuth' : 'Thiago GitHub OAuth'),
+        120
+      );
+
+      if (!isValidEmail(email)) {
+        res.status(400).json({ error: 'Valid email is required' });
+        return;
+      }
+
+      const linked = await dbRepo.findOrLinkOAuthUser({
+        provider,
+        email,
+        name,
+        avatarUrl: null,
+        allowCreate: settings.flags.registrationEnabled || Boolean(dbRepo.findStoredUserByEmail(email)),
+      });
+
+      if (!linked || linked.stored.status === UserStatus.SUSPENDED) {
+        res.status(403).json({ error: 'Account registration disabled or account suspended' });
+        return;
+      }
+
+      issueSessionOrMfaChallenge({
+        res,
+        stored: linked.stored,
+        ip: getClientIp(req),
+        source: provider === 'google' ? 'oauth_google' : 'oauth_github',
+        resource: '/api/auth/oauth/dev-simulate',
+        startMs: start,
+      });
     })
   );
 
@@ -736,11 +1483,16 @@ async function startServer() {
       res.status(404).json({ error: 'User not found' });
       return;
     }
-    res.json({ user });
+    const settings = dbRepo.getSiteSettings();
+    res.json({
+      user,
+      requireAdminMfaSetup:
+        settings.flags.requireAdminMfa && user.role === UserRole.ADMIN && !user.twoFactorEnabled,
+    });
   });
 
   // ==========================================================================
-  // 7. DASHBOARD METRICS (BOUNDED CACHE KEYS — ACCESSIBLE TO ADMIN & CLIENT)
+  // 7. DASHBOARD METRICS (ACCESSIBLE TO ADMIN & CLIENT)
   // ==========================================================================
   app.get('/api/dashboard/metrics', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const requested = Number(req.query.days);
@@ -806,6 +1558,7 @@ async function startServer() {
           status,
           locale,
           department,
+          emailVerified: true,
         });
 
         invalidateDashboardCache();
@@ -878,7 +1631,7 @@ async function startServer() {
         res
           .status(400)
           .json({ error: 'Cannot demote or suspend the last active administrator account' });
-          return;
+        return;
       }
 
       let passwordPlain: string | undefined;
@@ -979,7 +1732,7 @@ async function startServer() {
   );
 
   // ==========================================================================
-  // 9. SELF PROFILE ROUTES (ADMIN & CLIENT — ISOLATED TO OWN ACCOUNT)
+  // 9. SELF PROFILE, TOTP 2FA SETUP & AVATAR ROUTES
   // ==========================================================================
   app.patch(
     '/api/profile',
@@ -993,6 +1746,7 @@ async function startServer() {
         department:
           req.body?.department !== undefined ? sanitizeInput(req.body.department, 120) : undefined,
         locale: ['pt-BR', 'es', 'en'].includes(req.body?.locale) ? req.body.locale : undefined,
+        avatarUrl: req.body?.avatarUrl === null ? null : undefined,
       });
 
       dbRepo.appendAuditLog({
@@ -1076,8 +1830,389 @@ async function startServer() {
     })
   );
 
+  // TOTP 2FA Setup, Activation & Deactivation
+  app.post(
+    '/api/profile/2fa/setup',
+    requireAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const userId = req.auth!.sub;
+      const stored = dbRepo.findStoredUserById(userId);
+      if (!stored) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      const manualKey = generateTotpSecret();
+      const secretEnc = encryptSecretAtRest(manualKey, env.JWT_SECRET);
+      dbRepo.savePendingTotpSecret(userId, secretEnc);
+
+      const otpauthUrl = buildOtpAuthUri({
+        issuer: 'Kore Base',
+        accountEmail: stored.email,
+        secretBase32: manualKey,
+      });
+      const svgString = await QRCode.toString(otpauthUrl, {
+        type: 'svg',
+        margin: 1,
+        width: 180,
+        color: { dark: '#0f172a', light: '#ffffff' },
+      });
+      const qrDataUrl = `data:image/svg+xml;base64,${Buffer.from(svgString, 'utf8').toString('base64')}`;
+
+      res.json({
+        manualKey,
+        otpauthUrl,
+        qrDataUrl,
+      });
+    })
+  );
+
+  app.post('/api/profile/2fa/enable', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const start = Date.now();
+    const userId = req.auth!.sub;
+    const code = sanitizeInput(req.body?.code, 16);
+    const stored = dbRepo.findStoredUserById(userId);
+    if (!stored || !stored.twoFactorPendingSecretEnc) {
+      res.status(400).json({ error: 'Start 2FA setup first before confirming a code' });
+      return;
+    }
+
+    const pendingSecret = decryptSecretAtRest(stored.twoFactorPendingSecretEnc, env.JWT_SECRET);
+    if (!pendingSecret) {
+      res.status(500).json({ error: 'Could not read pending 2FA secret' });
+      return;
+    }
+
+    const check = verifyTotpCode(pendingSecret, code);
+    if (!check.valid || check.matchedStep === undefined) {
+      res.status(400).json({ error: 'Invalid 6-digit authenticator code' });
+      return;
+    }
+
+    const { rawCodes, codeHashes } = generateBackupCodes(8);
+    const updated = dbRepo.activateTotpMfa(
+      userId,
+      stored.twoFactorPendingSecretEnc,
+      codeHashes,
+      check.matchedStep
+    );
+    const newTv = dbRepo.getTokenVersion(userId);
+    const rotatedToken = signJwt(
+      { sub: updated.id, email: updated.email, role: updated.role, tv: newTv },
+      env.JWT_SECRET,
+      env.JWT_EXPIRES_IN_SECONDS
+    );
+    setSessionCookie(res, rotatedToken);
+
+    dbRepo.appendAuditLog({
+      actorId: userId,
+      actorEmail: updated.email,
+      actorRole: updated.role,
+      action: 'PROFILE_2FA_ENABLED',
+      category: 'security',
+      resource: '/api/profile/2fa/enable',
+      status: 'success',
+      ipAddress: getClientIp(req),
+      latencyMs: Date.now() - start,
+      metadata: { backupCodesIssued: rawCodes.length },
+    });
+
+    res.json({
+      enabled: true,
+      backupCodes: rawCodes,
+      user: updated,
+      token: rotatedToken,
+    });
+  });
+
+  app.post(
+    '/api/profile/2fa/disable',
+    requireAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const userId = req.auth!.sub;
+      const verificationInput = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+      const stored = dbRepo.findStoredUserById(userId);
+      if (!stored || !stored.twoFactorEnabled) {
+        res.status(400).json({ error: '2FA is not currently enabled' });
+        return;
+      }
+
+      let authorized = false;
+      if (stored.twoFactorSecretEnc) {
+        const secret = decryptSecretAtRest(stored.twoFactorSecretEnc, env.JWT_SECRET);
+        if (secret && verifyTotpCode(secret, verificationInput).valid) {
+          authorized = true;
+        }
+      }
+      if (!authorized && dbRepo.consumeBackupCode(userId, hashBackupCode(verificationInput))) {
+        authorized = true;
+      }
+      if (!authorized && verificationInput.length >= 6) {
+        authorized = await verifyPassword(verificationInput, stored.passwordHash);
+      }
+
+      if (!authorized) {
+        res.status(401).json({
+          error: 'Provide a valid 6-digit 2FA code, backup code, or your current password to disable 2FA',
+        });
+        return;
+      }
+
+      const updated = dbRepo.disableTotpMfa(userId);
+      const newTv = dbRepo.getTokenVersion(userId);
+      const rotatedToken = signJwt(
+        { sub: updated.id, email: updated.email, role: updated.role, tv: newTv },
+        env.JWT_SECRET,
+        env.JWT_EXPIRES_IN_SECONDS
+      );
+      setSessionCookie(res, rotatedToken);
+
+      dbRepo.appendAuditLog({
+        actorId: userId,
+        actorEmail: updated.email,
+        actorRole: updated.role,
+        action: 'PROFILE_2FA_DISABLED',
+        category: 'security',
+        resource: '/api/profile/2fa/disable',
+        status: 'warning',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: {},
+      });
+
+      res.json({ disabled: true, user: updated, token: rotatedToken });
+    })
+  );
+
   // ==========================================================================
-  // 10. AUDIT LOGS, INFRASTRUCTURE, MULTI-LLM, WEBHOOKS & ON-DEMAND REVALIDATION
+  // 10. OBJECT STORAGE ROUTES (S3 / CLOUDFLARE R2 / LOCAL FALLBACK)
+  // ==========================================================================
+  app.get('/api/storage/files', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const isAdmin = req.auth!.role === UserRole.ADMIN;
+    const files = dbRepo.listStoredFiles(isAdmin ? undefined : req.auth!.sub);
+    res.json({ files });
+  });
+
+  app.post(
+    '/api/storage/upload',
+    requireAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const filename = sanitizeInput(req.body?.filename, 180);
+      const mimeType = sanitizeInput(req.body?.mimeType, 80).toLowerCase();
+      const scope: 'avatar' | 'attachment' =
+        req.body?.scope === 'avatar' ? 'avatar' : 'attachment';
+      const rawBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
+
+      if (!filename || !mimeType || !rawBase64) {
+        res.status(400).json({ error: 'filename, mimeType, and dataBase64 are required' });
+        return;
+      }
+
+      if (
+        scope === 'avatar' &&
+        !['image/png', 'image/jpeg', 'image/webp'].includes(mimeType)
+      ) {
+        res.status(400).json({ error: 'Avatar must be PNG, JPEG, or WEBP' });
+        return;
+      }
+
+      const cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
+      const buffer = Buffer.from(cleanBase64, 'base64');
+
+      try {
+        const uploaded = await storageService.putValidatedObject({
+          filename,
+          mimeType,
+          buffer,
+          scope,
+        });
+
+        const fileRecord = dbRepo.recordStoredFile({
+          ownerId: req.auth!.sub,
+          ownerEmail: req.auth!.email,
+          scope,
+          originalName: uploaded.sanitizedFilename,
+          storageKey: uploaded.storageKey,
+          mimeType,
+          sizeBytes: uploaded.sizeBytes,
+          driver: uploaded.driver,
+          publicUrl: uploaded.publicUrl,
+        });
+
+        let updatedUser = dbRepo.findUserById(req.auth!.sub);
+        if (scope === 'avatar') {
+          updatedUser = await dbRepo.updateUser(req.auth!.sub, {
+            avatarUrl: uploaded.publicUrl,
+          });
+        }
+
+        dbRepo.appendAuditLog({
+          actorId: req.auth!.sub,
+          actorEmail: req.auth!.email,
+          actorRole: req.auth!.role,
+          action: 'STORAGE_OBJECT_UPLOADED',
+          category: 'storage',
+          resource: `/api/storage/files/${fileRecord.id}`,
+          status: 'success',
+          ipAddress: getClientIp(req),
+          latencyMs: Date.now() - start,
+          metadata: {
+            driver: uploaded.driver,
+            scope,
+            mimeType,
+            sizeBytes: uploaded.sizeBytes,
+          },
+        });
+
+        res.status(201).json({ file: fileRecord, user: updatedUser });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'File upload rejected';
+        dbRepo.appendAuditLog({
+          actorId: req.auth!.sub,
+          actorEmail: req.auth!.email,
+          actorRole: req.auth!.role,
+          action: 'STORAGE_UPLOAD_REJECTED',
+          category: 'security',
+          resource: '/api/storage/upload',
+          status: 'warning',
+          ipAddress: getClientIp(req),
+          latencyMs: Date.now() - start,
+          metadata: { reason: msg.slice(0, 120) },
+        });
+        res.status(400).json({ error: msg });
+      }
+    })
+  );
+
+  app.delete(
+    '/api/storage/files/:id',
+    requireAuth,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const fileId = String(req.params.id);
+      const record = dbRepo.findStoredFileById(fileId);
+      if (!record) {
+        res.status(404).json({ error: 'File not found' });
+        return;
+      }
+
+      if (
+        !canAccessResource({
+          actorRole: req.auth!.role,
+          actorId: req.auth!.sub,
+          requiredRole: UserRole.CLIENT,
+          resourceOwnerId: record.ownerId,
+        })
+      ) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+
+      await storageService.deleteObject(record.storageKey, record.driver);
+      dbRepo.deleteStoredFileRecord(fileId);
+
+      const owner = dbRepo.findUserById(record.ownerId);
+      let updatedUser = null;
+      if (owner && owner.avatarUrl === record.publicUrl) {
+        updatedUser = await dbRepo.updateUser(owner.id, { avatarUrl: null });
+      }
+
+      dbRepo.appendAuditLog({
+        actorId: req.auth!.sub,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        action: 'STORAGE_OBJECT_DELETED',
+        category: 'storage',
+        resource: `/api/storage/files/${fileId}`,
+        status: 'warning',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: { key: record.storageKey, driver: record.driver },
+      });
+
+      res.json({ deleted: true, user: updatedUser });
+    })
+  );
+
+  // ==========================================================================
+  // 11. DYNAMIC FEATURE FLAGS & PUBLIC SITE SETTINGS (ADMIN ONLY)
+  // ==========================================================================
+  app.get('/api/settings', requireAuth, requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ settings: dbRepo.getSiteSettings() });
+  });
+
+  app.patch(
+    '/api/settings',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const supportCandidate =
+        req.body?.supportEmail !== undefined
+          ? sanitizeInput(req.body.supportEmail, 160).toLowerCase()
+          : undefined;
+      if (supportCandidate !== undefined && supportCandidate.length > 0 && !isValidEmail(supportCandidate)) {
+        res.status(400).json({ error: 'Valid support email is required' });
+        return;
+      }
+
+      const updated = dbRepo.updateSiteSettings(
+        {
+          flags: typeof req.body?.flags === 'object' && req.body.flags ? req.body.flags : undefined,
+          announcementBanner:
+            req.body?.announcementBanner !== undefined
+              ? sanitizeInput(req.body.announcementBanner, 280)
+              : undefined,
+          publicHeadlinePt:
+            req.body?.publicHeadlinePt !== undefined
+              ? sanitizeInput(req.body.publicHeadlinePt, 200)
+              : undefined,
+          publicHeadlineEs:
+            req.body?.publicHeadlineEs !== undefined
+              ? sanitizeInput(req.body.publicHeadlineEs, 200)
+              : undefined,
+          publicHeadlineEn:
+            req.body?.publicHeadlineEn !== undefined
+              ? sanitizeInput(req.body.publicHeadlineEn, 200)
+              : undefined,
+          supportEmail: supportCandidate,
+        },
+        req.auth!.email
+      );
+
+      const revalidation = await dispatchPublicWebRevalidation(
+        ['/', '/es', '/en', '/docs'],
+        req.auth!.email
+      );
+
+      dbRepo.appendAuditLog({
+        actorId: req.auth!.sub,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        action: 'SITE_SETTINGS_UPDATED',
+        category: 'settings',
+        resource: '/api/settings',
+        status: 'success',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: {
+          maintenanceMode: updated.flags.maintenanceMode,
+          requireAdminMfa: updated.flags.requireAdminMfa,
+          webRevalidated: revalidation.webDelivered,
+        },
+      });
+
+      res.json({
+        settings: updated,
+        webDelivered: revalidation.webDelivered,
+        webStatus: revalidation.webStatus,
+      });
+    })
+  );
+
+  // ==========================================================================
+  // 12. AUDIT LOGS, INFRASTRUCTURE, MULTI-LLM, WEBHOOKS & ON-DEMAND REVALIDATION
   // ==========================================================================
   app.get('/api/logs', requireAuth, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const category = typeof req.query.category === 'string' ? req.query.category : 'all';
@@ -1092,6 +2227,7 @@ async function startServer() {
     requireAdmin,
     (_req: AuthenticatedRequest, res: Response) => {
       const queueStatus = queueCacheManager.getStatusSummary();
+      const storageStats = dbRepo.getStorageStats();
       const status: InfrastructureStatus = {
         database: {
           engine: 'PostgreSQL',
@@ -1102,6 +2238,13 @@ async function startServer() {
           connected: true,
         },
         cacheAndQueue: queueStatus,
+        storage: {
+          driver: storageService.getActiveDriver(),
+          bucket: storageService.isS3Configured() ? env.S3_BUCKET : '.data/uploads',
+          endpoint: storageService.isS3Configured() ? env.S3_ENDPOINT : 'local-filesystem',
+          storedFilesCount: storageStats.count,
+          totalBytes: storageStats.totalBytes,
+        },
         llm: {
           geminiConfigured:
             Boolean(env.GEMINI_API_KEY) && env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY',
@@ -1127,6 +2270,9 @@ async function startServer() {
           authRateLimitMax: env.AUTH_RATE_LIMIT_MAX_REQUESTS,
           webhookHmacEnabled: true,
           maxUploadSizeBytes: env.MAX_UPLOAD_SIZE_BYTES,
+          totpMfaEnabledUsers: dbRepo.countMfaEnabledUsers(),
+          oauthGoogleConfigured: isOAuthProviderConfigured('google'),
+          oauthGithubConfigured: isOAuthProviderConfigured('github'),
         },
       };
 
@@ -1289,10 +2435,6 @@ async function startServer() {
     }
   );
 
-  /**
-   * Dispatches a signed HMAC-SHA256 webhook to `apps/web` (`/webhooks/revalidate`)
-   * to purge SSR/ISR cached pages on demand whenever public content changes.
-   */
   app.post(
     '/api/infra/revalidate',
     requireAuth,
@@ -1303,39 +2445,10 @@ async function startServer() {
         ? req.body.paths.map((p: unknown) => sanitizeInput(p, 120)).filter(Boolean).slice(0, 20)
         : ['/', '/es', '/en', '/docs'];
 
-      queueCacheManager.deleteCache('public:platform:status');
-      const rawPayload = Buffer.from(
-        JSON.stringify({
-          event: 'content.revalidated',
-          paths,
-          triggeredBy: req.auth!.email,
-          timestamp: new Date().toISOString(),
-        }),
-        'utf8'
+      const { webDelivered, webStatus } = await dispatchPublicWebRevalidation(
+        paths,
+        req.auth!.email
       );
-      const timestampSec = Math.floor(Date.now() / 1000);
-      const signature = signWebhookPayload(rawPayload, env.WEBHOOK_SECRET, timestampSec);
-
-      let webDelivered = false;
-      let webStatus = 0;
-      if (env.REVALIDATE_WEBHOOK_URL) {
-        try {
-          const response = await fetch(env.REVALIDATE_WEBHOOK_URL, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Webhook-Signature': signature,
-              'X-Webhook-Timestamp': String(timestampSec),
-            },
-            body: rawPayload,
-            signal: AbortSignal.timeout(5000),
-          });
-          webStatus = response.status;
-          webDelivered = response.ok;
-        } catch {
-          webDelivered = false;
-        }
-      }
 
       dbRepo.appendAuditLog({
         actorId: req.auth!.sub,
@@ -1412,14 +2525,13 @@ async function startServer() {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
-  // Admin & API domains explicitly disallow crawler indexing
   app.get('/robots.txt', (_req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.send('# Kore Base Admin & Core API — Non-Indexable Origin\nUser-agent: *\nDisallow: /\n');
   });
 
   // ==========================================================================
-  // 11. OPTIONAL UNIFIED SAME-ORIGIN ADMIN SPA SERVING (SERVE_ADMIN_STATIC)
+  // 13. OPTIONAL UNIFIED SAME-ORIGIN ADMIN SPA SERVING (SERVE_ADMIN_STATIC)
   // ==========================================================================
   const adminIndexPath = path.join(env.ADMIN_DIST_DIR, 'index.html');
   if (env.IS_PRODUCTION && env.SERVE_ADMIN_STATIC && fs.existsSync(adminIndexPath)) {
@@ -1455,7 +2567,7 @@ async function startServer() {
   }
 
   // ==========================================================================
-  // 12. GLOBAL ERROR HANDLER
+  // 14. GLOBAL ERROR HANDLER
   // ==========================================================================
   app.use(
     (err: unknown, req: AuthenticatedRequest, res: Response, _next: NextFunction): void => {
@@ -1500,7 +2612,8 @@ async function startServer() {
         msg: 'Core API listening',
         url: `http://0.0.0.0:${env.PORT}`,
         env: env.NODE_ENV,
-        serveAdminStatic: env.IS_PRODUCTION && env.SERVE_ADMIN_STATIC && fs.existsSync(adminIndexPath),
+        serveAdminStatic:
+          env.IS_PRODUCTION && env.SERVE_ADMIN_STATIC && fs.existsSync(adminIndexPath),
         timestamp: new Date().toISOString(),
       })
     );

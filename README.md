@@ -2,7 +2,7 @@
 
 ![Kore Base — Enterprise Full-Stack Foundation](./assets/kore-base-banner.jpg)
 
-Fundação full-stack corporativa em **Monorepo (`npm workspaces`)** construída com **TypeScript, Express, React 19, Vite 6, Tailwind CSS 4, PostgreSQL 16+ (padrão), Redis + BullMQ (opcional), RBAC (Admin e Cliente), Multi-idiomas (`pt-BR`, `es`, `en`), Gateway Multi-LLM (Google Gemini, OpenRouter, Meta Llama), Recuperação de Senha (Resend / SMTP), SEO Técnico e GEO (Generative Engine Optimization)**.
+Fundação full-stack corporativa em **Monorepo (`npm workspaces`)** construída com **TypeScript, Express, React 19, Vite 6, Tailwind CSS 4, PostgreSQL 16+ (padrão), Redis + BullMQ (opcional), RBAC (Admin e Cliente), TOTP 2FA + Códigos de Backup, Login Social OAuth 2.0 PKCE (Google & GitHub), Magic Link & Verificação de E-mail, Object Storage S3 / Cloudflare R2 (com fallback local), Feature Flags Dinâmicas, Multi-idiomas (`pt-BR`, `es`, `en`), Gateway Multi-LLM (Google Gemini, OpenRouter, Meta Llama), SEO Técnico e GEO (Generative Engine Optimization)**.
 
 Projetada para funcionar como **base universal**: o painel administrativo (`apps/admin`) e a Core API (`apps/api`) permanecem padronizados e blindados, enquanto o frontend público (`apps/web`) escala de forma independente — desde uma landing page estática de altíssima velocidade até um grande e-commerce ou marketplace SSR/ISR.
 
@@ -140,6 +140,16 @@ O monorepo suporta **dois modos de produção** controlados apenas por configura
     - Proteção de integridade impede que um administrador exclua, suspenda ou rebaixe a própria conta ou o último administrador ativo do sistema.
 13. **Privacidade e Conformidade LGPD / GDPR:**
     - Tentativas de login/recuperação com contas desconhecidas e registros de envio de e-mail mascaram endereços (`maskEmail`: `ra***@kore.dev`), com retenção limitada (`AUDIT_LOG_MAX_ENTRIES`) e zero requisições externas a servidores de fontes de terceiros.
+14. **Autenticação de 2 Fatores (`TOTP RFC 6238`) + Criptografia `AES-256-GCM` em Repouso:**
+    - Segredos TOTP são armazenados criptografados com `AES-256-GCM`, exibidos via QR Code SVG (`data:image/svg+xml`) compatível com Google Authenticator, Authy e 1Password, protegidos contra replay de janela (`twoFactorLastStep`), acompanhados de **8 códigos de backup de uso único** salvos com hash `SHA-256` e política opcional *"Exigir 2FA para Administradores"*.
+15. **Login Social OAuth 2.0 com `PKCE (S256)` + Vinculação Segura:**
+    - Provedores **Google** e **GitHub** com `code_challenge_method=S256`, cookie de `state` assinado (`HttpOnly; SameSite=Lax`), ticket de handoff de uso único (60s, sem expor JWT na URL), exigência de e-mail verificado pelo provedor e sandbox local zero-config (`OAUTH_DEV_SANDBOX`, desativado automaticamente em produção).
+16. **Magic Link Passwordless & Verificação de E-mail:**
+    - Tokens únicos de 192 bits (`ml_...` com expiração de 15 min e `ev_...` com expiração de 30 min) armazenados exclusivamente como hash `SHA-256`, respeitando a exigência de 2FA quando habilitada na conta.
+17. **Object Storage S3-Compatível (`AWS Signature V4`) + Fallback Local:**
+    - Suporte nativo sem SDK pesado para **Cloudflare R2**, **AWS S3**, **MinIO** e **Supabase Storage** (`STORAGE_DRIVER=s3`), com fallback automático atômico em `.data/uploads/` (`STORAGE_DRIVER=local`), extraindo `magicBytesHex` diretamente do buffer binário e servindo arquivos locais com `Content-Security-Policy: default-src 'none'; sandbox`.
+18. **Feature Flags em Tempo Real & Configurações Dinâmicas da Vitrine:**
+    - Módulo administrativo (`SettingsView.tsx` / `PATCH /api/settings`) para controlar `registrationEnabled`, `socialLoginEnabled`, `magicLinkEnabled`, `requireAdminMfa`, `maintenanceMode`, faixa de aviso e títulos da vitrine pública, disparando revalidação automática via webhook `HMAC-SHA256` em `apps/web`.
 
 ---
 
@@ -200,6 +210,7 @@ Copie `.env.example` para `.env` na raiz do monorepo:
 
 - **Topologia & Portas:** `NODE_ENV`, `API_PORT` (`3001` dev / `3000` prod), `ADMIN_PORT` (`3000`), `WEB_PORT` (`4000`), `APP_URL`, `ADMIN_URL`, `PUBLIC_WEB_URL`, `API_INTERNAL_URL`, `SERVE_ADMIN_STATIC`, `REVALIDATE_WEBHOOK_URL`, `TRUST_PROXY`.
 - **Segurança & Auth:** `JWT_SECRET` (obrigatório em prod, `>= 32` chars), `JWT_EXPIRES_IN_SECONDS`, `WEBHOOK_SECRET` (obrigatório em prod, `>= 32` chars), `PASSWORD_MIN_LENGTH`, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS`, `AUTH_RATE_LIMIT_MAX_REQUESTS`, `AUTH_IDENTITY_WINDOW_MS`, `AUTH_IDENTITY_MAX_ATTEMPTS`, `ALLOWED_ORIGINS`, `AUTH_DEV_TOKEN_PREVIEW`.
+- **OAuth 2.0 PKCE & Object Storage:** `OAUTH_DEV_SANDBOX`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI`, `STORAGE_DRIVER` (`local` | `s3`), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_BASE_URL`.
 - **Seed, Bootstrap & GEO:** `SEED_DEMO_DATA`, `ADMIN_BOOTSTRAP_NAME`, `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`, `AUDIT_LOG_MAX_ENTRIES`, `AI_CRAWLERS_POLICY` (`allow` | `block`).
 - **PostgreSQL & Redis/BullMQ:** `POSTGRES_ENABLED`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSL`, `POSTGRES_POOL_MAX`, `REDIS_ENABLED`, `BULLMQ_ENABLED`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `BULLMQ_PREFIX`, `BULLMQ_CONCURRENCY`.
 - **Multi-LLM & E-mail:** `LLM_TIMEOUT_MS`, `GEMINI_API_KEY`, `GEMINI_DEFAULT_MODEL`, `OPENROUTER_API_KEY`, `OPENROUTER_DEFAULT_MODEL`, `LLAMA_API_BASE_URL`, `LLAMA_API_KEY`, `LLAMA_DEFAULT_MODEL`, `MAIL_TIMEOUT_MS`, `MAIL_PROVIDER`, `MAIL_FROM`, `RESEND_API_KEY`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`.

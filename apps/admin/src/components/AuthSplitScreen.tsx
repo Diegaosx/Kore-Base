@@ -1,15 +1,21 @@
 import React, { useState, useEffect } from 'react';
-import { Locale, User, translations } from '@kore-base/shared';
+import {
+  Locale,
+  User,
+  PublicAuthConfig,
+  OAuthProviderId,
+  translations,
+} from '@kore-base/shared';
 import { apiFetch } from '../api';
 import { ChevronLeft, ChevronRight, ArrowRight, Check, Copy } from 'lucide-react';
 
 interface AuthSplitScreenProps {
   locale: Locale;
   onLocaleChange: (loc: Locale) => void;
-  onAuthSuccess: (token: string, user: User) => void;
+  onAuthSuccess: (token: string, user: User, requireAdminMfaSetup?: boolean) => void;
 }
 
-type AuthMode = 'login' | 'register' | 'forgot' | 'reset';
+type AuthMode = 'login' | 'register' | 'forgot' | 'reset' | 'mfa' | 'magic';
 
 export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
   locale,
@@ -27,6 +33,22 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
   const [department, setDepartment] = useState('');
   const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [mfaChallengeToken, setMfaChallengeToken] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
+  const [magicToken, setMagicToken] = useState('');
+  const [authConfig, setAuthConfig] = useState<PublicAuthConfig>({
+    flags: {
+      registrationEnabled: true,
+      socialLoginEnabled: true,
+      magicLinkEnabled: true,
+      requireAdminMfa: false,
+      maintenanceMode: false,
+    },
+    oauth: {
+      google: { configured: false, devSandboxAvailable: import.meta.env.DEV },
+      github: { configured: false, devSandboxAvailable: import.meta.env.DEV },
+    },
+  });
 
   // Feedback states
   const [loading, setLoading] = useState(false);
@@ -42,6 +64,80 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
     }, 6000);
     return () => clearInterval(timer);
   }, []);
+
+  // Load real-time public auth flags & redeem URL tickets (?oauth_ticket, ?magic_token, ?verify_email)
+  useEffect(() => {
+    void apiFetch('/api/auth/public-config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg: PublicAuthConfig | null) => {
+        if (cfg) setAuthConfig(cfg);
+      })
+      .catch(() => undefined);
+
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const oauthTicket = params.get('oauth_ticket');
+    const oauthError = params.get('oauth_error');
+    const urlMagic = params.get('magic_token');
+    const urlVerify = params.get('verify_email');
+
+    if (oauthTicket || oauthError || urlMagic || urlVerify) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+
+    if (oauthError) {
+      setErrorMsg(`OAuth error: ${oauthError}`);
+    } else if (oauthTicket) {
+      setLoading(true);
+      void apiFetch('/api/auth/oauth/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket: oauthTicket }),
+      })
+        .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+          if (!ok) {
+            setErrorMsg(d.error || 'OAuth sign-in failed');
+          } else if (d.mfaRequired) {
+            setMfaChallengeToken(d.mfaChallengeToken);
+            setMode('mfa');
+          } else {
+            onAuthSuccess(d.token, d.user, d.requireAdminMfaSetup);
+          }
+        })
+        .finally(() => setLoading(false));
+    } else if (urlMagic) {
+      setLoading(true);
+      void apiFetch('/api/auth/magic-link/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: urlMagic }),
+      })
+        .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+          if (!ok) {
+            setErrorMsg(d.error || 'Magic Link invalid or expired');
+          } else if (d.mfaRequired) {
+            setMfaChallengeToken(d.mfaChallengeToken);
+            setMode('mfa');
+          } else {
+            onAuthSuccess(d.token, d.user, d.requireAdminMfaSetup);
+          }
+        })
+        .finally(() => setLoading(false));
+    } else if (urlVerify) {
+      void apiFetch('/api/auth/verify-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: urlVerify }),
+      })
+        .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+          if (ok) setInfoMsg('Email verified successfully.');
+          else setErrorMsg(d.error || 'Invalid email verification link');
+        });
+    }
+  }, [onAuthSuccess]);
 
   const switchMode = (target: AuthMode) => {
     setMode(target);
@@ -76,14 +172,136 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error || 'Authentication failed');
+      } else if (data.mfaRequired) {
+        setMfaChallengeToken(data.mfaChallengeToken);
+        setMfaCode('');
+        setMode('mfa');
       } else {
-        onAuthSuccess(data.token, data.user);
+        onAuthSuccess(data.token, data.user, data.requireAdminMfaSetup);
       }
     } catch {
       setErrorMsg('Network error while connecting to authentication service');
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleMfaVerifySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const res = await apiFetch('/api/auth/2fa/verify-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeToken: mfaChallengeToken, code: mfaCode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Invalid 2FA code');
+      } else {
+        onAuthSuccess(data.token, data.user);
+      }
+    } catch {
+      setErrorMsg('Failed to verify 2FA code');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMagicRequestSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setGeneratedTokenPreview(null);
+    setLoading(true);
+    try {
+      const res = await apiFetch('/api/auth/magic-link/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Could not dispatch Magic Link');
+      } else {
+        setInfoMsg(t.auth.magicSentMessage);
+        if (data.devPreviewToken) {
+          setGeneratedTokenPreview(data.devPreviewToken);
+          setMagicToken(data.devPreviewToken);
+        }
+      }
+    } catch {
+      setErrorMsg('Failed to dispatch Magic Link');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMagicRedeemSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const res = await apiFetch('/api/auth/magic-link/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: magicToken }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Invalid Magic Link');
+      } else if (data.mfaRequired) {
+        setMfaChallengeToken(data.mfaChallengeToken);
+        setMfaCode('');
+        setMode('mfa');
+      } else {
+        onAuthSuccess(data.token, data.user, data.requireAdminMfaSetup);
+      }
+    } catch {
+      setErrorMsg('Failed to redeem Magic Link');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleOAuthLogin = async (provider: OAuthProviderId) => {
+    setErrorMsg(null);
+    const providerCfg = authConfig.oauth[provider];
+    if (providerCfg.configured) {
+      const apiBase = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').replace(
+        /\/+$/,
+        ''
+      );
+      window.location.href = `${apiBase}/api/auth/oauth/${provider}/start`;
+      return;
+    }
+
+    if (providerCfg.devSandboxAvailable) {
+      setLoading(true);
+      try {
+        const res = await apiFetch('/api/auth/oauth/dev-simulate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider, email: email.trim() || undefined }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setErrorMsg(data.error || 'OAuth simulation failed');
+        } else if (data.mfaRequired) {
+          setMfaChallengeToken(data.mfaChallengeToken);
+          setMfaCode('');
+          setMode('mfa');
+        } else {
+          onAuthSuccess(data.token, data.user, data.requireAdminMfaSetup);
+        }
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    setErrorMsg(`${provider.toUpperCase()} OAuth is not configured on this server.`);
   };
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
@@ -217,7 +435,18 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
             {mode === 'register' && t.auth.registerTitle}
             {mode === 'forgot' && t.auth.forgotTitle}
             {mode === 'reset' && t.auth.resetTitle}
+            {mode === 'mfa' && t.auth.mfaTitle}
+            {mode === 'magic' && t.auth.magicTitle}
           </h1>
+
+          {authConfig.flags.maintenanceMode && (
+            <div
+              role="status"
+              className="mb-5 p-3 rounded-md bg-amber-50 border border-amber-300 text-xs font-medium text-amber-900"
+            >
+              {t.auth.maintenanceBanner}
+            </div>
+          )}
 
           {errorMsg && (
             <div
@@ -252,13 +481,13 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
                       {copiedToken ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       <span>Token</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => switchMode('reset')}
-                      className="px-2 py-1 text-[11px] bg-emerald-900 text-white rounded hover:bg-emerald-800 transition-colors"
-                    >
-                      Usar token
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => switchMode(mode === 'magic' ? 'magic' : 'reset')}
+                        className="px-2 py-1 text-[11px] bg-emerald-900 text-white rounded hover:bg-emerald-800 transition-colors"
+                      >
+                        Usar token
+                      </button>
                   </div>
                 </div>
               )}
@@ -267,7 +496,38 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
 
           {/* MODE 1: LOGIN */}
           {mode === 'login' && (
-            <form onSubmit={handleLoginSubmit} className="space-y-4">
+            <div className="space-y-4">
+              {authConfig.flags.socialLoginEnabled && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => handleOAuthLogin('google')}
+                      className="px-3 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors cursor-pointer"
+                    >
+                      {t.auth.oauthContinueGoogle}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => handleOAuthLogin('github')}
+                      className="px-3 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors cursor-pointer"
+                    >
+                      {t.auth.oauthContinueGithub}
+                    </button>
+                  </div>
+                  <div className="relative flex items-center py-1">
+                    <div className="grow border-t border-slate-200" />
+                    <span className="shrink mx-3 text-[11px] text-slate-400">
+                      {t.auth.oauthDivider}
+                    </span>
+                    <div className="grow border-t border-slate-200" />
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleLoginSubmit} className="space-y-4">
               <div>
                 <label
                   htmlFor="login-email"
@@ -348,16 +608,144 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
                 </div>
               )}
 
-              <div className="pt-3 text-center">
+              <div className="pt-3 flex flex-col gap-2 text-center">
+                {authConfig.flags.magicLinkEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('magic')}
+                    className="text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-4 cursor-pointer"
+                  >
+                    {t.auth.magicLinkOption}
+                  </button>
+                )}
+                {authConfig.flags.registrationEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('register')}
+                    className="text-xs font-medium text-slate-700 hover:text-slate-900 underline underline-offset-4 cursor-pointer"
+                  >
+                    {t.auth.createAccountLink}
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-slate-400">
+                    {t.auth.registrationDisabledNotice}
+                  </span>
+                )}
+              </div>
+            </form>
+            </div>
+          )}
+
+          {/* MODE 5: TOTP 2FA CHALLENGE */}
+          {mode === 'mfa' && (
+            <form onSubmit={handleMfaVerifySubmit} className="space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">{t.auth.mfaHint}</p>
+              <div>
+                <label
+                  htmlFor="mfa-login-code"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  {t.auth.mfaCodeLabel}
+                </label>
+                <input
+                  id="mfa-login-code"
+                  type="text"
+                  autoComplete="one-time-code"
+                  required
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  placeholder={t.auth.mfaCodePlaceholder}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium rounded-md transition-colors cursor-pointer"
+              >
+                {t.auth.mfaVerifyButton}
+              </button>
+
+              <div className="pt-2 text-center">
                 <button
                   type="button"
-                  onClick={() => switchMode('register')}
+                  onClick={() => switchMode('login')}
                   className="text-xs font-medium text-slate-700 hover:text-slate-900 underline underline-offset-4 cursor-pointer"
                 >
-                  {t.auth.createAccountLink}
+                  {t.auth.backToSignInLink}
                 </button>
               </div>
             </form>
+          )}
+
+          {/* MODE 6: PASSWORDLESS MAGIC LINK */}
+          {mode === 'magic' && (
+            <div className="space-y-5">
+              <form onSubmit={handleMagicRequestSubmit} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="magic-email"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    {t.auth.emailLabel}
+                  </label>
+                  <input
+                    id="magic-email"
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={t.auth.emailPlaceholder}
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium rounded-md transition-colors cursor-pointer"
+                >
+                  {t.auth.magicSendButton}
+                </button>
+              </form>
+
+              <form onSubmit={handleMagicRedeemSubmit} className="space-y-3 pt-4 border-t border-slate-200">
+                <div>
+                  <label
+                    htmlFor="magic-token-input"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    {t.auth.magicTokenLabel}
+                  </label>
+                  <input
+                    id="magic-token-input"
+                    type="text"
+                    required
+                    value={magicToken}
+                    onChange={(e) => setMagicToken(e.target.value)}
+                    placeholder="ml_..."
+                    className="w-full px-3.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-semibold rounded-md transition-colors cursor-pointer"
+                >
+                  {t.auth.magicRedeemButton}
+                </button>
+              </form>
+
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="text-xs font-medium text-slate-700 hover:text-slate-900 underline underline-offset-4 cursor-pointer"
+                >
+                  {t.auth.backToSignInLink}
+                </button>
+              </div>
+            </div>
           )}
 
           {/* MODE 2: REGISTER */}

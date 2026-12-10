@@ -34,6 +34,22 @@ export interface Translations {
     quickClientButton: string;
     recoverySentMessage: string;
     resetSuccessMessage: string;
+    mfaTitle: string;
+    mfaCodeLabel: string;
+    mfaCodePlaceholder: string;
+    mfaVerifyButton: string;
+    mfaHint: string;
+    magicTitle: string;
+    magicSendButton: string;
+    magicLinkOption: string;
+    magicSentMessage: string;
+    magicTokenLabel: string;
+    magicRedeemButton: string;
+    oauthContinueGoogle: string;
+    oauthContinueGithub: string;
+    oauthDivider: string;
+    maintenanceBanner: string;
+    registrationDisabledNotice: string;
     slides: {
       title: string;
       description: string;
@@ -44,6 +60,7 @@ export interface Translations {
   nav: {
     dashboard: string;
     users: string;
+    settings: string;
     profile: string;
     signOut: string;
     roleAdmin: string;
@@ -123,6 +140,53 @@ export interface Translations {
     createdAtLabel: string;
     savedFeedback: string;
     passwordUpdatedFeedback: string;
+    mfaSectionTitle: string;
+    mfaEnabledBadge: string;
+    mfaDisabledBadge: string;
+    mfaAdminRequiredWarning: string;
+    mfaStartSetupButton: string;
+    mfaManualKeyLabel: string;
+    mfaConfirmCodeLabel: string;
+    mfaEnableButton: string;
+    mfaDisableButton: string;
+    mfaBackupCodesTitle: string;
+    mfaBackupCodesWarning: string;
+    emailVerificationTitle: string;
+    emailVerifiedBadge: string;
+    emailPendingBadge: string;
+    sendVerificationButton: string;
+    verifyCodePlaceholder: string;
+    confirmVerifyButton: string;
+    avatarSectionTitle: string;
+    uploadAvatarButton: string;
+    removeAvatarButton: string;
+    avatarFormatHint: string;
+  };
+  settings: {
+    title: string;
+    flagsTitle: string;
+    flagRegistration: string;
+    flagRegistrationDesc: string;
+    flagSocialLogin: string;
+    flagSocialLoginDesc: string;
+    flagMagicLink: string;
+    flagMagicLinkDesc: string;
+    flagRequireAdminMfa: string;
+    flagRequireAdminMfaDesc: string;
+    flagMaintenance: string;
+    flagMaintenanceDesc: string;
+    publicSiteTitle: string;
+    announcementLabel: string;
+    headlinePtLabel: string;
+    headlineEsLabel: string;
+    headlineEnLabel: string;
+    supportEmailLabel: string;
+    saveAndRevalidateButton: string;
+    savedAndRevalidatedFeedback: string;
+    storageTitle: string;
+    uploadAttachmentButton: string;
+    storageEmpty: string;
+    deleteFileButton: string;
   };
 }
 
@@ -130,7 +194,7 @@ export const translations: Record<Locale, Translations> = {
   'pt-BR': {
     brand: {
       name: 'Kore Base',
-      version: 'v1.1',
+      version: 'v2.1',
     },
     auth: {
       signInTitle: 'Acesse sua conta',
@@ -161,6 +225,22 @@ export const translations: Record<Locale, Translations> = {
       quickClientButton: 'Preencher Cliente',
       recoverySentMessage: 'Token de recuperação gerado e despachado via serviço de e-mail.',
       resetSuccessMessage: 'Senha atualizada com sucesso. Faça login com sua nova credencial.',
+      mfaTitle: 'Verificação em duas etapas (2FA)',
+      mfaCodeLabel: 'Código do autenticador ou código de backup',
+      mfaCodePlaceholder: '000000 ou XXXX-XXXX',
+      mfaVerifyButton: 'Validar e entrar',
+      mfaHint: 'Abra seu aplicativo autenticador (Google Authenticator, Authy, 1Password) e informe o código de 6 dígitos.',
+      magicTitle: 'Acesso sem senha (Magic Link)',
+      magicSendButton: 'Enviar link de acesso por e-mail',
+      magicLinkOption: 'Entrar com Magic Link por e-mail',
+      magicSentMessage: 'Link de acesso instantâneo enviado para o seu e-mail.',
+      magicTokenLabel: 'Código do Magic Link',
+      magicRedeemButton: 'Validar acesso',
+      oauthContinueGoogle: 'Continuar com Google',
+      oauthContinueGithub: 'Continuar com GitHub',
+      oauthDivider: 'ou autentique-se com e-mail',
+      maintenanceBanner: 'Modo manutenção ativo: apenas administradores podem acessar no momento.',
+      registrationDisabledNotice: 'O auto-cadastro de novas contas está temporariamente desativado pelo administrador.',
       slides: [
         {
           title: 'Arquitetura Base PostgreSQL & Filas BullMQ',
@@ -185,6 +265,7 @@ export const translations: Record<Locale, Translations> = {
     nav: {
       dashboard: 'Dashboard',
       users: 'Usuários',
+      settings: 'Configurações & Flags',
       profile: 'Perfil',
       signOut: 'Sair',
       roleAdmin: 'Administrador',
@@ -264,12 +345,59 @@ export const translations: Record<Locale, Translations> = {
       createdAtLabel: 'Data de criação',
       savedFeedback: 'Dados do perfil atualizados com sucesso.',
       passwordUpdatedFeedback: 'Senha alterada com sucesso.',
+      mfaSectionTitle: 'Autenticação de Dois Fatores (TOTP 2FA)',
+      mfaEnabledBadge: '2FA Ativo',
+      mfaDisabledBadge: '2FA Inativo',
+      mfaAdminRequiredWarning: 'A política de segurança atual exige que administradores ativem o 2FA.',
+      mfaStartSetupButton: 'Configurar 2FA com QR Code',
+      mfaManualKeyLabel: 'Chave secreta Base32 (entrada manual)',
+      mfaConfirmCodeLabel: 'Código de 6 dígitos do aplicativo',
+      mfaEnableButton: 'Confirmar e ativar 2FA',
+      mfaDisableButton: 'Desativar 2FA',
+      mfaBackupCodesTitle: 'Códigos de recuperação de uso único',
+      mfaBackupCodesWarning: 'Guarde estes 8 códigos em local seguro. Cada código só pode ser usado uma vez.',
+      emailVerificationTitle: 'Verificação de Endereço de E-mail',
+      emailVerifiedBadge: 'E-mail Verificado',
+      emailPendingBadge: 'Verificação Pendente',
+      sendVerificationButton: 'Enviar código de verificação',
+      verifyCodePlaceholder: 'Cole o token ev_...',
+      confirmVerifyButton: 'Confirmar e-mail',
+      avatarSectionTitle: 'Foto de Perfil & Object Storage (S3 / R2 / Local)',
+      uploadAvatarButton: 'Enviar foto (PNG, JPG, WEBP)',
+      removeAvatarButton: 'Remover foto',
+      avatarFormatHint: 'Validação binária de magic bytes ativa. Limite máximo: 5 MB.',
+    },
+    settings: {
+      title: 'Feature Flags, Vitrine Pública e Object Storage',
+      flagsTitle: 'Feature Flags em Tempo Real',
+      flagRegistration: 'Permitir auto-cadastro público',
+      flagRegistrationDesc: 'Habilita a criação de novas contas de cliente na tela de login.',
+      flagSocialLogin: 'Login Social OAuth 2.0 (Google e GitHub)',
+      flagSocialLoginDesc: 'Exibe os provedores OAuth com PKCE na tela de autenticação.',
+      flagMagicLink: 'Login sem senha (Magic Link)',
+      flagMagicLinkDesc: 'Permite autenticação por link/código único enviado via Resend ou SMTP.',
+      flagRequireAdminMfa: 'Exigir 2FA para Administradores',
+      flagRequireAdminMfaDesc: 'Sinaliza obrigatoriedade de TOTP 2FA para contas com papel administrativo.',
+      flagMaintenance: 'Modo de Manutenção',
+      flagMaintenanceDesc: 'Exibe aviso público na vitrine e restringe novos logins apenas a administradores.',
+      publicSiteTitle: 'Configurações Dinâmicas da Vitrine Pública (apps/web)',
+      announcementLabel: 'Faixa de aviso global no topo do site (opcional)',
+      headlinePtLabel: 'Título principal customizado (PT-BR)',
+      headlineEsLabel: 'Título principal customizado (ES)',
+      headlineEnLabel: 'Título principal customizado (EN)',
+      supportEmailLabel: 'E-mail público de suporte',
+      saveAndRevalidateButton: 'Salvar e Revalidar Cache da Vitrine (HMAC)',
+      savedAndRevalidatedFeedback: 'Configurações salvas e cache ISR do site público revalidado.',
+      storageTitle: 'Arquivos no Object Storage (S3 / Cloudflare R2 / Local)',
+      uploadAttachmentButton: 'Enviar arquivo validado (PNG, JPG, WEBP, PDF, CSV)',
+      storageEmpty: 'Nenhum arquivo armazenado até o momento.',
+      deleteFileButton: 'Excluir',
     },
   },
   es: {
     brand: {
       name: 'Kore Base',
-      version: 'v1.1',
+      version: 'v2.1',
     },
     auth: {
       signInTitle: 'Acceda a su cuenta',
@@ -300,6 +428,22 @@ export const translations: Record<Locale, Translations> = {
       quickClientButton: 'Autocompletar Cliente',
       recoverySentMessage: 'Token de recuperación generado y enviado por el servicio de correo.',
       resetSuccessMessage: 'Contraseña actualizada correctamente. Inicie sesión con su nueva credencial.',
+      mfaTitle: 'Verificación en dos pasos (2FA)',
+      mfaCodeLabel: 'Código del autenticador o código de respaldo',
+      mfaCodePlaceholder: '000000 o XXXX-XXXX',
+      mfaVerifyButton: 'Verificar e ingresar',
+      mfaHint: 'Abra su aplicación autenticadora (Google Authenticator, Authy, 1Password) e ingrese el código de 6 dígitos.',
+      magicTitle: 'Acceso sin contraseña (Magic Link)',
+      magicSendButton: 'Enviar enlace de acceso por correo',
+      magicLinkOption: 'Ingresar con Magic Link por correo',
+      magicSentMessage: 'Enlace de acceso instantáneo enviado a su correo electrónico.',
+      magicTokenLabel: 'Código de Magic Link',
+      magicRedeemButton: 'Validar acceso',
+      oauthContinueGoogle: 'Continuar con Google',
+      oauthContinueGithub: 'Continuar con GitHub',
+      oauthDivider: 'o inicie sesión con correo',
+      maintenanceBanner: 'Modo mantenimiento activo: solo los administradores pueden ingresar.',
+      registrationDisabledNotice: 'El registro público de nuevas cuentas está desactivado temporalmente.',
       slides: [
         {
           title: 'Arquitectura Base PostgreSQL y Colas BullMQ',
@@ -324,6 +468,7 @@ export const translations: Record<Locale, Translations> = {
     nav: {
       dashboard: 'Dashboard',
       users: 'Usuarios',
+      settings: 'Configuración & Flags',
       profile: 'Perfil',
       signOut: 'Salir',
       roleAdmin: 'Administrador',
@@ -403,12 +548,59 @@ export const translations: Record<Locale, Translations> = {
       createdAtLabel: 'Fecha de creación',
       savedFeedback: 'Datos del perfil actualizados correctamente.',
       passwordUpdatedFeedback: 'Contraseña actualizada correctamente.',
+      mfaSectionTitle: 'Autenticación de Dos Factores (TOTP 2FA)',
+      mfaEnabledBadge: '2FA Activo',
+      mfaDisabledBadge: '2FA Inactivo',
+      mfaAdminRequiredWarning: 'La política de seguridad actual exige que los administradores activen 2FA.',
+      mfaStartSetupButton: 'Configurar 2FA con código QR',
+      mfaManualKeyLabel: 'Clave secreta Base32 (ingreso manual)',
+      mfaConfirmCodeLabel: 'Código de 6 dígitos de la aplicación',
+      mfaEnableButton: 'Confirmar y activar 2FA',
+      mfaDisableButton: 'Desactivar 2FA',
+      mfaBackupCodesTitle: 'Códigos de respaldo de un solo uso',
+      mfaBackupCodesWarning: 'Guarde estos 8 códigos en un lugar seguro. Cada código solo puede utilizarse una vez.',
+      emailVerificationTitle: 'Verificación de Correo Electrónico',
+      emailVerifiedBadge: 'Correo Verificado',
+      emailPendingBadge: 'Verificación Pendiente',
+      sendVerificationButton: 'Enviar código de verificación',
+      verifyCodePlaceholder: 'Pegue el token ev_...',
+      confirmVerifyButton: 'Confirmar correo',
+      avatarSectionTitle: 'Foto de Perfil & Object Storage (S3 / R2 / Local)',
+      uploadAvatarButton: 'Subir foto (PNG, JPG, WEBP)',
+      removeAvatarButton: 'Eliminar foto',
+      avatarFormatHint: 'Validación binaria de magic bytes activa. Tamaño máximo: 5 MB.',
+    },
+    settings: {
+      title: 'Feature Flags, Sitio Público y Object Storage',
+      flagsTitle: 'Feature Flags en Tiempo Real',
+      flagRegistration: 'Permitir registro público',
+      flagRegistrationDesc: 'Habilita la creación de nuevas cuentas de cliente en la pantalla de acceso.',
+      flagSocialLogin: 'Login Social OAuth 2.0 (Google y GitHub)',
+      flagSocialLoginDesc: 'Muestra proveedores OAuth con PKCE en la pantalla de autenticación.',
+      flagMagicLink: 'Acceso sin contraseña (Magic Link)',
+      flagMagicLinkDesc: 'Permite autenticación mediante enlace/código único enviado por Resend o SMTP.',
+      flagRequireAdminMfa: 'Exigir 2FA para Administradores',
+      flagRequireAdminMfaDesc: 'Indica obligatoriedad de TOTP 2FA para cuentas con rol administrativo.',
+      flagMaintenance: 'Modo Mantenimiento',
+      flagMaintenanceDesc: 'Muestra aviso en el sitio público y restringe el acceso a administradores.',
+      publicSiteTitle: 'Configuración Dinámica del Sitio Público (apps/web)',
+      announcementLabel: 'Barra superior de anuncio global (opcional)',
+      headlinePtLabel: 'Titular principal personalizado (PT-BR)',
+      headlineEsLabel: 'Titular principal personalizado (ES)',
+      headlineEnLabel: 'Titular principal personalizado (EN)',
+      supportEmailLabel: 'Correo público de soporte',
+      saveAndRevalidateButton: 'Guardar y Revalidar Caché del Sitio (HMAC)',
+      savedAndRevalidatedFeedback: 'Configuración guardada y caché ISR revalidada.',
+      storageTitle: 'Archivos en Object Storage (S3 / Cloudflare R2 / Local)',
+      uploadAttachmentButton: 'Subir archivo validado (PNG, JPG, WEBP, PDF, CSV)',
+      storageEmpty: 'No hay archivos almacenados todavía.',
+      deleteFileButton: 'Eliminar',
     },
   },
   en: {
     brand: {
       name: 'Kore Base',
-      version: 'v1.1',
+      version: 'v2.1',
     },
     auth: {
       signInTitle: 'Sign in to your account',
@@ -439,6 +631,22 @@ export const translations: Record<Locale, Translations> = {
       quickClientButton: 'Fill Client',
       recoverySentMessage: 'Recovery token generated and dispatched via mail service.',
       resetSuccessMessage: 'Password updated successfully. Sign in with your new credentials.',
+      mfaTitle: 'Two-factor verification (2FA)',
+      mfaCodeLabel: 'Authenticator code or backup code',
+      mfaCodePlaceholder: '000000 or XXXX-XXXX',
+      mfaVerifyButton: 'Verify and sign in',
+      mfaHint: 'Open your authenticator app (Google Authenticator, Authy, 1Password) and enter the 6-digit code.',
+      magicTitle: 'Passwordless sign-in (Magic Link)',
+      magicSendButton: 'Send sign-in link via email',
+      magicLinkOption: 'Sign in with email Magic Link',
+      magicSentMessage: 'One-time sign-in link dispatched to your email address.',
+      magicTokenLabel: 'Magic Link token',
+      magicRedeemButton: 'Verify sign-in',
+      oauthContinueGoogle: 'Continue with Google',
+      oauthContinueGithub: 'Continue with GitHub',
+      oauthDivider: 'or sign in with email',
+      maintenanceBanner: 'Maintenance mode active: sign-in is currently restricted to administrators.',
+      registrationDisabledNotice: 'Public self-registration is currently disabled by an administrator.',
       slides: [
         {
           title: 'PostgreSQL Core & BullMQ Queue Architecture',
@@ -463,6 +671,7 @@ export const translations: Record<Locale, Translations> = {
     nav: {
       dashboard: 'Dashboard',
       users: 'Users',
+      settings: 'Settings & Flags',
       profile: 'Profile',
       signOut: 'Sign out',
       roleAdmin: 'Administrator',
@@ -542,6 +751,53 @@ export const translations: Record<Locale, Translations> = {
       createdAtLabel: 'Created at',
       savedFeedback: 'Profile details updated successfully.',
       passwordUpdatedFeedback: 'Password updated successfully.',
+      mfaSectionTitle: 'Two-Factor Authentication (TOTP 2FA)',
+      mfaEnabledBadge: '2FA Enabled',
+      mfaDisabledBadge: '2FA Disabled',
+      mfaAdminRequiredWarning: 'Current security policy requires administrators to enable 2FA.',
+      mfaStartSetupButton: 'Set up 2FA with QR Code',
+      mfaManualKeyLabel: 'Base32 secret key (manual entry)',
+      mfaConfirmCodeLabel: '6-digit code from authenticator app',
+      mfaEnableButton: 'Confirm and enable 2FA',
+      mfaDisableButton: 'Disable 2FA',
+      mfaBackupCodesTitle: 'Single-use recovery backup codes',
+      mfaBackupCodesWarning: 'Store these 8 codes safely. Each backup code can only be used once.',
+      emailVerificationTitle: 'Email Address Verification',
+      emailVerifiedBadge: 'Email Verified',
+      emailPendingBadge: 'Verification Pending',
+      sendVerificationButton: 'Send verification code',
+      verifyCodePlaceholder: 'Paste token ev_...',
+      confirmVerifyButton: 'Verify email',
+      avatarSectionTitle: 'Profile Avatar & Object Storage (S3 / R2 / Local)',
+      uploadAvatarButton: 'Upload photo (PNG, JPG, WEBP)',
+      removeAvatarButton: 'Remove photo',
+      avatarFormatHint: 'Binary magic-byte inspection active. Max size: 5 MB.',
+    },
+    settings: {
+      title: 'Feature Flags, Public Site & Object Storage',
+      flagsTitle: 'Real-Time Feature Flags',
+      flagRegistration: 'Allow public self-registration',
+      flagRegistrationDesc: 'Enables new client account creation from the sign-in screen.',
+      flagSocialLogin: 'OAuth 2.0 Social Login (Google & GitHub)',
+      flagSocialLoginDesc: 'Enables PKCE social sign-in providers on the authentication screen.',
+      flagMagicLink: 'Passwordless Sign-In (Magic Link)',
+      flagMagicLinkDesc: 'Enables one-time email sign-in links dispatched via Resend or SMTP.',
+      flagRequireAdminMfa: 'Require 2FA for Administrators',
+      flagRequireAdminMfaDesc: 'Enforces TOTP 2FA policy notice for administrator accounts.',
+      flagMaintenance: 'Maintenance Mode',
+      flagMaintenanceDesc: 'Displays a maintenance banner on the public site and restricts login to administrators.',
+      publicSiteTitle: 'Dynamic Public Web Settings (apps/web)',
+      announcementLabel: 'Global top announcement banner (optional)',
+      headlinePtLabel: 'Custom hero headline (PT-BR)',
+      headlineEsLabel: 'Custom hero headline (ES)',
+      headlineEnLabel: 'Custom hero headline (EN)',
+      supportEmailLabel: 'Public support email',
+      saveAndRevalidateButton: 'Save & Revalidate Public Cache (HMAC)',
+      savedAndRevalidatedFeedback: 'Settings saved and public site ISR cache revalidated.',
+      storageTitle: 'Object Storage Files (S3 / Cloudflare R2 / Local)',
+      uploadAttachmentButton: 'Upload validated file (PNG, JPG, WEBP, PDF, CSV)',
+      storageEmpty: 'No files stored yet.',
+      deleteFileButton: 'Delete',
     },
   },
 };

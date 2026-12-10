@@ -10,6 +10,8 @@ export enum UserStatus {
 
 export type Locale = 'pt-BR' | 'es' | 'en';
 
+export type OAuthProviderId = 'google' | 'github';
+
 export interface User {
   id: string;
   name: string;
@@ -18,6 +20,10 @@ export interface User {
   status: UserStatus;
   locale: Locale;
   department: string;
+  emailVerified: boolean;
+  twoFactorEnabled: boolean;
+  oauthProviders: OAuthProviderId[];
+  avatarUrl: string | null;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -30,7 +36,17 @@ export interface AuditLog {
   actorEmail: string;
   actorRole: string;
   action: string;
-  category: 'auth' | 'users' | 'profile' | 'security' | 'queue' | 'llm' | 'mail' | 'webhook';
+  category:
+    | 'auth'
+    | 'users'
+    | 'profile'
+    | 'security'
+    | 'queue'
+    | 'llm'
+    | 'mail'
+    | 'webhook'
+    | 'storage'
+    | 'settings';
   resource: string;
   status: 'success' | 'warning' | 'error';
   ipAddress: string;
@@ -74,6 +90,49 @@ export interface QueueJobRecord {
 
 export type LLMProviderId = 'gemini' | 'openrouter' | 'llama';
 
+export type StorageDriverId = 'local' | 's3';
+
+export interface StoredFileRecord {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  scope: 'avatar' | 'attachment';
+  originalName: string;
+  storageKey: string;
+  mimeType: string;
+  sizeBytes: number;
+  driver: StorageDriverId;
+  publicUrl: string;
+  createdAt: string;
+}
+
+export interface FeatureFlagsConfig {
+  registrationEnabled: boolean;
+  socialLoginEnabled: boolean;
+  magicLinkEnabled: boolean;
+  requireAdminMfa: boolean;
+  maintenanceMode: boolean;
+}
+
+export interface DynamicSiteSettings {
+  flags: FeatureFlagsConfig;
+  announcementBanner: string;
+  publicHeadlinePt: string;
+  publicHeadlineEs: string;
+  publicHeadlineEn: string;
+  supportEmail: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface PublicAuthConfig {
+  flags: FeatureFlagsConfig;
+  oauth: {
+    google: { configured: boolean; devSandboxAvailable: boolean };
+    github: { configured: boolean; devSandboxAvailable: boolean };
+  };
+}
+
 export interface InfrastructureStatus {
   database: {
     engine: 'PostgreSQL';
@@ -96,6 +155,13 @@ export interface InfrastructureStatus {
       completed: number;
       failed: number;
     };
+  };
+  storage: {
+    driver: StorageDriverId;
+    bucket: string;
+    endpoint: string;
+    storedFilesCount: number;
+    totalBytes: number;
   };
   llm: {
     geminiConfigured: boolean;
@@ -121,6 +187,9 @@ export interface InfrastructureStatus {
     authRateLimitMax: number;
     webhookHmacEnabled: boolean;
     maxUploadSizeBytes: number;
+    totpMfaEnabledUsers: number;
+    oauthGoogleConfigured: boolean;
+    oauthGithubConfigured: boolean;
   };
 }
 
@@ -131,8 +200,11 @@ export interface InfrastructureStatus {
 export interface PublicPlatformStatus {
   name: string;
   version: string;
-  status: 'operational' | 'degraded';
+  status: 'operational' | 'maintenance';
   locales: Locale[];
   capabilities: string[];
+  announcementBanner: string;
+  headlines: Record<Locale, string>;
+  supportEmail: string;
   updatedAt: string;
 }

@@ -391,7 +391,12 @@ export function renderPublicLandingHtml(params: {
   const canonicalUrl = `${webUrl}${copy.canonicalPath === '/' ? '/' : copy.canonicalPath}`;
   const ogImageUrl = `${webUrl}/og-image.jpg`;
   const jsonLd = buildPublicJsonLd(copy, webUrl);
-  const versionLabel = params.apiStatus?.version ? `v${params.apiStatus.version}` : 'v2.0.0';
+  const versionLabel = params.apiStatus?.version ? `v${params.apiStatus.version}` : 'v2.1.0';
+  const isMaintenance = params.apiStatus?.status === 'maintenance';
+  const dynamicHeadline = params.apiStatus?.headlines?.[params.locale]?.trim();
+  const effectiveHeroHeading = dynamicHeadline || copy.heroHeading;
+  const announcementText = params.apiStatus?.announcementBanner?.trim() || '';
+  const supportEmail = params.apiStatus?.supportEmail?.trim() || '';
 
   const workspaceCards = copy.workspaces
     .map(
@@ -476,6 +481,8 @@ export function renderPublicLandingHtml(params: {
       .nav a:hover,.nav a.active{color:#0f172a;text-decoration:underline;text-underline-offset:4px}
       .status-pill{display:inline-flex;align-items:center;gap:6px;background:#f1f5f9;border:1px solid #cbd5e1;padding:4px 10px;border-radius:999px;font-size:0.75rem;color:#0f172a}
       .dot{width:7px;height:7px;border-radius:50%;background:#0f172a}
+      .announce{background:#0f172a;color:#f8fafc;font-size:0.82rem;padding:9px 16px;text-align:center;font-weight:500}
+      .announce-warn{background:#7c2d12;color:#ffedd5}
       .hero{padding:64px 0 48px;border-bottom:1px solid #e2e8f0}
       h1{font-size:clamp(2.1rem,4vw,3rem);line-height:1.12;letter-spacing:-0.03em;margin:0 0 16px}
       .lead{font-size:1.08rem;color:#334155;max-width:780px;margin:0 0 28px}
@@ -502,6 +509,13 @@ export function renderPublicLandingHtml(params: {
     </style>
   </head>
   <body>
+    ${
+      isMaintenance
+        ? `<div class="announce announce-warn" role="status">Maintenance mode active — public services are temporarily restricted.</div>`
+        : announcementText
+          ? `<div class="announce" role="status">${escapeHtml(announcementText)}</div>`
+          : ''
+    }
     <header class="topbar">
       <div class="container topbar-inner">
         <a href="${copy.canonicalPath}" class="brand">
@@ -510,7 +524,7 @@ export function renderPublicLandingHtml(params: {
           <span class="badge mono">${escapeHtml(versionLabel)}</span>
         </a>
         <nav class="nav" aria-label="Primary">
-          <span class="status-pill mono"><span class="dot"></span>${escapeHtml(copy.statusOperational)}</span>
+          <span class="status-pill mono"><span class="dot"></span>${escapeHtml(isMaintenance ? 'Maintenance' : copy.statusOperational)}</span>
           <a href="/" class="${copy.locale === 'pt-BR' ? 'active' : ''}">PT-BR</a>
           <a href="/es" class="${copy.locale === 'es' ? 'active' : ''}">ES</a>
           <a href="/en" class="${copy.locale === 'en' ? 'active' : ''}">EN</a>
@@ -522,7 +536,7 @@ export function renderPublicLandingHtml(params: {
 
     <main class="container">
       <section class="hero">
-        <h1>${escapeHtml(copy.heroHeading)}</h1>
+        <h1>${escapeHtml(effectiveHeroHeading)}</h1>
         <p class="lead">${escapeHtml(copy.heroLead)}</p>
         <div class="actions">
           <a class="btn-primary" href="${escapeHtml(adminUrl)}">${escapeHtml(copy.ctaAdminLabel)}</a>
@@ -550,7 +564,7 @@ export function renderPublicLandingHtml(params: {
     </main>
 
     <footer class="container">
-      <span>Kore Base · ${escapeHtml(copy.footerNote)}</span>
+      <span>Kore Base · ${escapeHtml(copy.footerNote)}${supportEmail ? ` · ${escapeHtml(supportEmail)}` : ''}</span>
       <div>
         <a href="/docs">/docs</a>
         <a href="/sitemap.xml">/sitemap.xml</a>

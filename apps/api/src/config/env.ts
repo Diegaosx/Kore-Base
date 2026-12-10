@@ -136,6 +136,34 @@ export const env = {
   MAX_UPLOAD_SIZE_BYTES: parseNumber(process.env.MAX_UPLOAD_SIZE_BYTES, 5 * 1024 * 1024),
   AUTH_DEV_TOKEN_PREVIEW: !IS_PRODUCTION && parseBoolean(process.env.AUTH_DEV_TOKEN_PREVIEW, true),
 
+  // OAuth 2.0 + PKCE (Google & GitHub)
+  GOOGLE_CLIENT_ID: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+  GOOGLE_CLIENT_SECRET: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
+  GOOGLE_REDIRECT_URI: (
+    process.env.GOOGLE_REDIRECT_URI || `${ADMIN_URL}/api/auth/oauth/google/callback`
+  ).trim(),
+  GITHUB_CLIENT_ID: (process.env.GITHUB_CLIENT_ID || '').trim(),
+  GITHUB_CLIENT_SECRET: (process.env.GITHUB_CLIENT_SECRET || '').trim(),
+  GITHUB_REDIRECT_URI: (
+    process.env.GITHUB_REDIRECT_URI || `${ADMIN_URL}/api/auth/oauth/github/callback`
+  ).trim(),
+  OAUTH_DEV_SANDBOX: !IS_PRODUCTION && parseBoolean(process.env.OAUTH_DEV_SANDBOX, true),
+
+  // Object Storage (Cloudflare R2 / AWS S3 / MinIO / Local Fallback)
+  STORAGE_DRIVER: (process.env.STORAGE_DRIVER === 's3' ? 's3' : 'local') as 'local' | 's3',
+  UPLOADS_DIR: process.env.UPLOADS_DIR
+    ? path.resolve(process.env.UPLOADS_DIR)
+    : path.join(
+        process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(MONOREPO_ROOT, '.data'),
+        'uploads'
+      ),
+  S3_ENDPOINT: (process.env.S3_ENDPOINT || '').trim().replace(/\/+$/, ''),
+  S3_REGION: (process.env.S3_REGION || 'auto').trim(),
+  S3_BUCKET: (process.env.S3_BUCKET || 'kore-base-assets').trim(),
+  S3_ACCESS_KEY_ID: (process.env.S3_ACCESS_KEY_ID || '').trim(),
+  S3_SECRET_ACCESS_KEY: (process.env.S3_SECRET_ACCESS_KEY || '').trim(),
+  S3_PUBLIC_BASE_URL: (process.env.S3_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, ''),
+
   // Seed & bootstrap
   SEED_DEMO_DATA: !IS_PRODUCTION && parseBoolean(process.env.SEED_DEMO_DATA, true),
   ADMIN_BOOTSTRAP_NAME: process.env.ADMIN_BOOTSTRAP_NAME || 'Administrator',

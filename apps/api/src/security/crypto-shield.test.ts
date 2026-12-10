@@ -19,9 +19,21 @@ import {
   canAccessResource,
   RateLimiter,
   generateRecoveryToken,
+  generatePrefixedToken,
   generateStrongPassword,
   hashToken,
   PASSWORD_MAX_LENGTH,
+  encryptSecretAtRest,
+  decryptSecretAtRest,
+  generateTotpSecret,
+  computeTotpCode,
+  verifyTotpCode,
+  buildOtpAuthUri,
+  generateBackupCodes,
+  hashBackupCode,
+  signPurposeToken,
+  verifyPurposeToken,
+  generatePkcePair,
 } from './crypto-shield';
 import { UserRole } from '@kore-base/shared';
 
@@ -222,4 +234,53 @@ test('Input sanitization and recovery token hashing', () => {
   assert.equal(rawToken.startsWith('kr_'), true);
   assert.equal(rawToken.length, 51);
   assert.equal(hashToken(rawToken), tokenHash);
+
+  const magic = generatePrefixedToken('ml');
+  assert.equal(magic.rawToken.startsWith('ml_'), true);
+});
+
+test('AES-256-GCM at-rest encryption, RFC 6238 TOTP + anti-replay, backup codes & PKCE', () => {
+  const master = 'unit-test-master-secret-for-at-rest-gcm-encryption-2026';
+  const totpSecret = generateTotpSecret();
+  const encrypted = encryptSecretAtRest(totpSecret, master);
+  assert.equal(encrypted.startsWith('gcm$'), true);
+  assert.equal(decryptSecretAtRest(encrypted, master), totpSecret);
+  assert.equal(decryptSecretAtRest(encrypted, 'wrong-master'), null);
+
+  const uri = buildOtpAuthUri({
+    issuer: 'Kore Base',
+    accountEmail: 'admin@kore.dev',
+    secretBase32: totpSecret,
+  });
+  assert.equal(uri.startsWith('otpauth://totp/'), true);
+
+  const fixedNow = 1_765_000_000_000;
+  const step = Math.floor(fixedNow / 1000 / 30);
+  const code = computeTotpCode(totpSecret, step);
+  assert.equal(code.length, 6);
+
+  const firstVerify = verifyTotpCode(totpSecret, code, fixedNow, null);
+  assert.equal(firstVerify.valid, true);
+  assert.equal(firstVerify.matchedStep, step);
+
+  // Replaying the exact same step must be blocked
+  const replayVerify = verifyTotpCode(totpSecret, code, fixedNow, firstVerify.matchedStep);
+  assert.equal(replayVerify.valid, false);
+
+  // Backup codes
+  const { rawCodes, codeHashes } = generateBackupCodes(8);
+  assert.equal(rawCodes.length, 8);
+  assert.equal(codeHashes.includes(hashBackupCode(rawCodes[0])), true);
+  assert.equal(codeHashes.includes(hashBackupCode(rawCodes[0].toLowerCase())), true);
+
+  // Purpose-scoped token isolation (cannot confuse mfa_challenge with oauth_state)
+  const challenge = signPurposeToken('mfa_challenge', { sub: 'usr_1' }, master, 300);
+  assert.equal(verifyPurposeToken<{ sub: string }>(challenge, 'mfa_challenge', master)?.sub, 'usr_1');
+  assert.equal(verifyPurposeToken(challenge, 'oauth_state', master), null);
+
+  // PKCE S256
+  const pkce = generatePkcePair();
+  assert.equal(pkce.codeVerifier.length >= 43, true);
+  assert.equal(pkce.codeChallenge.length >= 43, true);
+  assert.notEqual(pkce.codeVerifier, pkce.codeChallenge);
 });
