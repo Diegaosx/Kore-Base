@@ -5,6 +5,19 @@
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
+-- 0. AUTOMATIC SQL MIGRATION REGISTRY & STATE SNAPSHOT
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version VARCHAR(64) PRIMARY KEY,
+  checksum VARCHAR(64) NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS kore_state_snapshots (
+  id VARCHAR(32) PRIMARY KEY DEFAULT 'primary',
+  payload JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- 1. USERS TABLE (RBAC, TOTP 2FA, OAuth PKCE Account Linking, Email Verification, Avatar)
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -104,3 +117,69 @@ CREATE TABLE IF NOT EXISTS metrics_daily (
   actions_count INTEGER NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 7. DEVICE SESSIONS & ROTATING REFRESH TOKENS
+CREATE TABLE IF NOT EXISTS user_sessions (
+  id VARCHAR(48) PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  refresh_token_hash VARCHAR(64) NOT NULL UNIQUE,
+  previous_refresh_hash VARCHAR(64),
+  device_label VARCHAR(120) NOT NULL,
+  user_agent VARCHAR(280) NOT NULL,
+  ip_address VARCHAR(64) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions (user_id);
+
+-- 8. MULTI-TENANT ORGANIZATIONS, MEMBERS & INVITATIONS
+CREATE TABLE IF NOT EXISTS organizations (
+  id VARCHAR(48) PRIMARY KEY,
+  name VARCHAR(160) NOT NULL,
+  slug VARCHAR(120) NOT NULL UNIQUE,
+  plan VARCHAR(24) NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'pro', 'enterprise')),
+  owner_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS organization_members (
+  organization_id VARCHAR(48) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role VARCHAR(24) NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member', 'seller')),
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (organization_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS organization_invites (
+  id VARCHAR(48) PRIMARY KEY,
+  organization_id VARCHAR(48) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  email VARCHAR(255) NOT NULL,
+  role VARCHAR(24) NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member', 'seller')),
+  token_hash VARCHAR(64) NOT NULL UNIQUE,
+  invited_by_email VARCHAR(255) NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  accepted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 9. SCOPED MACHINE / INTEGRATION API KEYS (kb_live_...)
+CREATE TABLE IF NOT EXISTS api_keys (
+  id VARCHAR(48) PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  key_prefix VARCHAR(28) NOT NULL,
+  key_hash VARCHAR(64) NOT NULL UNIQUE,
+  owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  owner_email VARCHAR(255) NOT NULL,
+  organization_id VARCHAR(48) REFERENCES organizations(id) ON DELETE CASCADE,
+  scopes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  expires_at TIMESTAMPTZ,
+  last_used_at TIMESTAMPTZ,
+  revoked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_keys_owner ON api_keys (owner_id);

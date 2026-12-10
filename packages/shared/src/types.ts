@@ -46,7 +46,9 @@ export interface AuditLog {
     | 'mail'
     | 'webhook'
     | 'storage'
-    | 'settings';
+    | 'settings'
+    | 'organizations'
+    | 'apikeys';
   resource: string;
   status: 'success' | 'warning' | 'error';
   ipAddress: string;
@@ -131,6 +133,78 @@ export interface PublicAuthConfig {
     google: { configured: boolean; devSandboxAvailable: boolean };
     github: { configured: boolean; devSandboxAvailable: boolean };
   };
+}
+
+// ============================================================================
+// WAVE 2: DEVICE SESSIONS, MULTI-TENANT ORGANIZATIONS & SCOPED API KEYS
+// ============================================================================
+export interface DeviceSessionView {
+  id: string;
+  userId: string;
+  deviceLabel: string;
+  userAgent: string;
+  ipAddress: string;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export type OrganizationRole = 'owner' | 'admin' | 'member' | 'seller';
+export type OrganizationPlan = 'free' | 'pro' | 'enterprise';
+
+export interface Organization {
+  id: string;
+  name: string;
+  slug: string;
+  plan: OrganizationPlan;
+  ownerId: string;
+  membersCount: number;
+  myRole?: OrganizationRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationMember {
+  organizationId: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  role: OrganizationRole;
+  joinedAt: string;
+}
+
+export interface OrganizationInvite {
+  id: string;
+  organizationId: string;
+  organizationName: string;
+  email: string;
+  role: OrganizationRole;
+  invitedByEmail: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  createdAt: string;
+}
+
+export type ApiKeyScope =
+  | 'metrics:read'
+  | 'users:read'
+  | 'storage:write'
+  | 'llm:execute'
+  | 'webhooks:trigger';
+
+export interface ApiKeyView {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  ownerId: string;
+  ownerEmail: string;
+  organizationId: string | null;
+  scopes: ApiKeyScope[];
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
 }
 
 export interface InfrastructureStatus {

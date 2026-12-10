@@ -16,7 +16,7 @@ await build({
   target: 'node20',
   format: 'esm',
   // Inline @kore-base/shared TypeScript workspace while keeping Node runtime packages external
-  external: ['express', 'compression', 'dotenv', '@google/genai', 'qrcode'],
+  external: ['express', 'compression', 'dotenv', '@google/genai', 'qrcode', 'pg', 'ioredis', 'bullmq'],
   sourcemap: true,
   logLevel: 'info',
   banner: {

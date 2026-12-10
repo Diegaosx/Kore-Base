@@ -2,7 +2,7 @@
 
 ![Kore Base — Enterprise Full-Stack Foundation](./assets/kore-base-banner.jpg)
 
-Fundação full-stack corporativa em **Monorepo (`npm workspaces`)** construída com **TypeScript, Express, React 19, Vite 6, Tailwind CSS 4, PostgreSQL 16+ (padrão), Redis + BullMQ (opcional), RBAC (Admin e Cliente), TOTP 2FA + Códigos de Backup, Login Social OAuth 2.0 PKCE (Google & GitHub), Magic Link & Verificação de E-mail, Object Storage S3 / Cloudflare R2 (com fallback local), Feature Flags Dinâmicas, Multi-idiomas (`pt-BR`, `es`, `en`), Gateway Multi-LLM (Google Gemini, OpenRouter, Meta Llama), SEO Técnico e GEO (Generative Engine Optimization)**.
+Fundação full-stack corporativa em **Monorepo (`npm workspaces`)** construída com **TypeScript, Express, React 19, Vite 6, Tailwind CSS 4, PostgreSQL 16+ (`pg` nativo + auto-migrations com fallback zero-config), Redis + BullMQ (`ioredis` + workers reais com fallback em memória), RBAC + Multi-Tenant Organizations & Convites de Equipe, Chaves de API com Escopo (`kb_live_...`), Sessões por Dispositivo & Rotating Refresh Tokens (detecção de roubo/reuso), TOTP 2FA + Códigos de Backup, Login Social OAuth 2.0 PKCE (Google & GitHub), Magic Link & Verificação de E-mail, Object Storage S3 / Cloudflare R2, Feature Flags Dinâmicas, Multi-idiomas (`pt-BR`, `es`, `en`), Gateway Multi-LLM (Google Gemini, OpenRouter, Meta Llama), SEO Técnico e GEO (Generative Engine Optimization)**.
 
 Projetada para funcionar como **base universal**: o painel administrativo (`apps/admin`) e a Core API (`apps/api`) permanecem padronizados e blindados, enquanto o frontend público (`apps/web`) escala de forma independente — desde uma landing page estática de altíssima velocidade até um grande e-commerce ou marketplace SSR/ISR.
 
@@ -50,16 +50,17 @@ kore-base/
 │   │   └── src/
 │   │       ├── App.tsx                  # Lazy-loading de rotas autenticadas + logout com revogação
 │   │       ├── api.ts                   # Cliente HTTP Same-Origin / Cross-Origin configurável
-│   │       └── components/              # AuthSplitScreen, DashboardView, UsersManagementView, ProfileView
+│   │       └── components/              # AuthSplitScreen, DashboardView, WorkspaceView, UsersManagementView, SettingsView, ProfileView
 │   └── api/                             # @kore-base/api — Core API, Segurança & Filas (porta 3001 dev / 3000 prod)
 │       ├── scripts/build-server.mjs     # Compilador esbuild -> build/server.js (NODE_ENV=production forçado)
 │       └── src/
-│           ├── server.ts                # Express blindado, JWT + Cookie HttpOnly, RBAC, CORS e rotas /api/*
+│           ├── server.ts                # Express blindado, JWT + Refresh Rotativo, API Keys, Orgs, RBAC, CORS e rotas /api/*
 │           ├── config/env.ts            # Validador fail-fast de variáveis e segredos criptográficos
-│           ├── security/crypto-shield.ts# Scrypt assíncrono, JWT HS256 (tv), RateLimiter, HMAC rawBody, Upload Guard
-│           ├── db/postgres-schema.sql   # DDL canônico PostgreSQL 16+ (users, password_resets, audit_logs, metrics_daily)
-│           ├── db/repository.ts         # Store atômico com debounce, backup anti-corrupção e flush em SIGTERM
-│           ├── infra/queue-cache.ts     # Adaptador opcional Redis + BullMQ com fallback limitado em memória
+│           ├── security/crypto-shield.ts# Scrypt assíncrono, JWT HS256 (tv + sid), API Keys kb_live_, RateLimiter, HMAC rawBody
+│           ├── db/postgres-schema.sql   # DDL PostgreSQL 16+ (users, user_sessions, organizations, api_keys, audit_logs...)
+│           ├── db/pg-driver.ts          # Pool nativo `pg` + runner transacional idempotente (`schema_migrations`)
+│           ├── db/repository.ts         # Repositório híbrido (PostgreSQL nativo ou store atômico local zero-config)
+│           ├── infra/queue-cache.ts     # Driver híbrido `ioredis` + `bullmq` Queue/Worker com fallback em memória
 │           ├── services/llm-gateway.ts  # Gateway server-side (Google Gemini singleton, OpenRouter, Meta Llama)
 │           └── services/mail-service.ts # Disparo transacional assíncrono via Resend ou SMTP
 ├── scripts/
@@ -150,22 +151,34 @@ O monorepo suporta **dois modos de produção** controlados apenas por configura
     - Suporte nativo sem SDK pesado para **Cloudflare R2**, **AWS S3**, **MinIO** e **Supabase Storage** (`STORAGE_DRIVER=s3`), com fallback automático atômico em `.data/uploads/` (`STORAGE_DRIVER=local`), extraindo `magicBytesHex` diretamente do buffer binário e servindo arquivos locais com `Content-Security-Policy: default-src 'none'; sandbox`.
 18. **Feature Flags em Tempo Real & Configurações Dinâmicas da Vitrine:**
     - Módulo administrativo (`SettingsView.tsx` / `PATCH /api/settings`) para controlar `registrationEnabled`, `socialLoginEnabled`, `magicLinkEnabled`, `requireAdminMfa`, `maintenanceMode`, faixa de aviso e títulos da vitrine pública, disparando revalidação automática via webhook `HMAC-SHA256` em `apps/web`.
+19. **Sessões por Dispositivo & Rotating Refresh Tokens com Detecção de Reuso (`kore_refresh`):**
+    - Cada autenticação registra uma sessão individual (`sid` no JWT + cookie `kore_refresh` `HttpOnly; SameSite=Strict` com validade configurável via `REFRESH_TOKEN_EXPIRES_DAYS`).
+    - `POST /api/auth/refresh` rotaciona o refresh token a cada uso guardando o hash anterior (`previousTokenHash`): se um token já rotacionado for reapresentado (sinal de roubo de credencial), a sessão daquele dispositivo é **revogada instantaneamente** e auditada (`AUTH_REFRESH_TOKEN_REUSE_DETECTED`). Usuários visualizam e encerram sessões individuais ou todos os outros dispositivos em `ProfileView.tsx`.
+20. **Organizações Multi-Tenant (`free | pro | enterprise`) & Convites por E-mail (`oi_...`):**
+    - Isolamento por organização/loja com papéis `owner | admin | member | seller`, proteção do proprietário e convites vinculados estritamente ao e-mail convidado (`SHA-256` em repouso + disparo transacional via `mailService`).
+21. **Chaves de API de Máquina com Escopo (`kb_live_...`):**
+    - Emitidas uma única vez, armazenadas apenas como hash `SHA-256` + prefixo de identificação, autenticadas via `X-API-Key` ou `Authorization: Bearer kb_live_...`, bloqueadas em rotas interativas de credenciais (`requireInteractiveSession`) e restritas granularmente por rota (`requireScope`: `metrics:read`, `users:read`, `storage:write`, `llm:execute`, `webhooks:trigger`).
+22. **Drivers Reais PostgreSQL (`pg`) e Redis / BullMQ (`ioredis` + `bullmq`):**
+    - Quando `POSTGRES_ENABLED=true`, `pg-driver.ts` conecta via `pg.Pool` (`DATABASE_URL` ou variáveis `POSTGRES_*`) e aplica automaticamente migrações SQL idempotentes registradas em `schema_migrations`. Quando `REDIS_ENABLED=true` e `BULLMQ_ENABLED=true`, `queue-cache.ts` opera cache real via `ioredis` e processa filas reais com `Queue` e `Worker` do BullMQ, mantendo fallback local zero-config quando `false`.
 
 ---
 
-## 4. Matriz de Controle de Acesso (RBAC)
+## 4. Matriz de Controle de Acesso (RBAC, Multi-Tenant & Scoped API Keys)
 
-| Recurso / Endpoint | Público | Cliente (`client`) | Administrador (`admin`) |
-| :--- | :--- | :--- | :--- |
-| `GET /healthz` e `GET /api/public/status` | Permitido | Permitido | Permitido |
-| `POST /api/auth/{login,register,forgot-password,reset-password}` | Permitido (Rate-Limited) | Permitido | Permitido |
-| `GET /api/auth/me` e `POST /api/auth/logout` | `401` | Permitido | Permitido |
-| `GET /api/dashboard/metrics` (`days` em `{7,14,30}`) | `401` | Permitido | Permitido |
-| `PATCH /api/profile` e `POST /api/profile/password` | `401` | Permitido (própria conta) | Permitido (própria conta) |
-| `GET / POST / PATCH / DELETE /api/users` | `401` | Bloqueado (`403`) | Permitido (com trava do último admin) |
-| `GET /api/logs` | `401` | Bloqueado (`403`) | Permitido |
-| `/api/infra/{status,queue/job,llm/execute,webhook/simulate,revalidate}` | `401` | Bloqueado (`403`) | Permitido |
-| `POST /api/webhooks/ingest` e `POST /webhooks/revalidate` | Apenas `HMAC-SHA256` válido | Apenas `HMAC-SHA256` válido | Apenas `HMAC-SHA256` válido |
+| Recurso / Endpoint | Público | Cliente (`client`) | Administrador (`admin`) | API Key (`kb_live_...`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET /healthz` e `GET /api/public/status` | Permitido | Permitido | Permitido | Permitido |
+| `POST /api/auth/{login,register,refresh,forgot-password,reset-password}` | Permitido (Rate-Limited) | Permitido | Permitido | N/A |
+| `GET /api/auth/me` e `POST /api/auth/logout` | `401` | Permitido | Permitido | Permitido (`me`) |
+| `GET / DELETE /api/profile/sessions*` | `401` | Permitido (interativo) | Permitido (interativo) | Bloqueado (`403`) |
+| `GET / POST /api/organizations*` | `401` | Permitido (`owner/admin` convida) | Permitido (`?all=true`) | Apenas leitura (`GET`) |
+| `GET / POST / DELETE /api/api-keys*` | `401` | Escopos `metrics:read`, `storage:write` | Todos os 5 escopos | Bloqueado (`403`) |
+| `GET /api/dashboard/metrics` (`days` em `{7,14,30}`) | `401` | Permitido | Permitido | Escopo `metrics:read` |
+| `POST / DELETE /api/storage/*` | `401` | Próprios arquivos | Todos os arquivos | Escopo `storage:write` |
+| `GET / POST / PATCH / DELETE /api/users` | `401` | Bloqueado (`403`) | Permitido (trava último admin) | `GET` com `users:read` (Admin) |
+| `POST /api/infra/llm/execute` e `POST /api/infra/revalidate` | `401` | Bloqueado (`403`) | Permitido | `llm:execute` / `webhooks:trigger` |
+| `GET /api/logs` e `PATCH /api/settings` | `401` | Bloqueado (`403`) | Permitido | Bloqueado (`403`) |
+| `POST /api/webhooks/ingest` e `POST /webhooks/revalidate` | Apenas `HMAC-SHA256` | Apenas `HMAC-SHA256` | Apenas `HMAC-SHA256` | Apenas `HMAC-SHA256` |
 
 ---
 
@@ -209,10 +222,10 @@ O `apps/web` implementa nativamente os padrões de visibilidade e citação para
 Copie `.env.example` para `.env` na raiz do monorepo:
 
 - **Topologia & Portas:** `NODE_ENV`, `API_PORT` (`3001` dev / `3000` prod), `ADMIN_PORT` (`3000`), `WEB_PORT` (`4000`), `APP_URL`, `ADMIN_URL`, `PUBLIC_WEB_URL`, `API_INTERNAL_URL`, `SERVE_ADMIN_STATIC`, `REVALIDATE_WEBHOOK_URL`, `TRUST_PROXY`.
-- **Segurança & Auth:** `JWT_SECRET` (obrigatório em prod, `>= 32` chars), `JWT_EXPIRES_IN_SECONDS`, `WEBHOOK_SECRET` (obrigatório em prod, `>= 32` chars), `PASSWORD_MIN_LENGTH`, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS`, `AUTH_RATE_LIMIT_MAX_REQUESTS`, `AUTH_IDENTITY_WINDOW_MS`, `AUTH_IDENTITY_MAX_ATTEMPTS`, `ALLOWED_ORIGINS`, `AUTH_DEV_TOKEN_PREVIEW`.
+- **Segurança & Auth:** `JWT_SECRET` (obrigatório em prod, `>= 32` chars), `JWT_EXPIRES_IN_SECONDS`, `REFRESH_TOKEN_EXPIRES_DAYS`, `WEBHOOK_SECRET` (obrigatório em prod, `>= 32` chars), `PASSWORD_MIN_LENGTH`, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS`, `AUTH_RATE_LIMIT_MAX_REQUESTS`, `AUTH_IDENTITY_WINDOW_MS`, `AUTH_IDENTITY_MAX_ATTEMPTS`, `ALLOWED_ORIGINS`, `AUTH_DEV_TOKEN_PREVIEW`.
 - **OAuth 2.0 PKCE & Object Storage:** `OAUTH_DEV_SANDBOX`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI`, `STORAGE_DRIVER` (`local` | `s3`), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_BASE_URL`.
 - **Seed, Bootstrap & GEO:** `SEED_DEMO_DATA`, `ADMIN_BOOTSTRAP_NAME`, `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`, `AUDIT_LOG_MAX_ENTRIES`, `AI_CRAWLERS_POLICY` (`allow` | `block`).
-- **PostgreSQL & Redis/BullMQ:** `POSTGRES_ENABLED`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSL`, `POSTGRES_POOL_MAX`, `REDIS_ENABLED`, `BULLMQ_ENABLED`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `BULLMQ_PREFIX`, `BULLMQ_CONCURRENCY`.
+- **PostgreSQL (`pg` nativo) & Redis/BullMQ (`ioredis` + `bullmq`):** `POSTGRES_ENABLED`, `DATABASE_URL`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSL`, `POSTGRES_POOL_MAX`, `REDIS_ENABLED`, `BULLMQ_ENABLED`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `BULLMQ_PREFIX`, `BULLMQ_CONCURRENCY`.
 - **Multi-LLM & E-mail:** `LLM_TIMEOUT_MS`, `GEMINI_API_KEY`, `GEMINI_DEFAULT_MODEL`, `OPENROUTER_API_KEY`, `OPENROUTER_DEFAULT_MODEL`, `LLAMA_API_BASE_URL`, `LLAMA_API_KEY`, `LLAMA_DEFAULT_MODEL`, `MAIL_TIMEOUT_MS`, `MAIL_PROVIDER`, `MAIL_FROM`, `RESEND_API_KEY`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`.
 
 > **Credenciais de Demonstração (Apenas Desenvolvimento Local — `SEED_DEMO_DATA=true`):**

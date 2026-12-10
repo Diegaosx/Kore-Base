@@ -38,6 +38,7 @@ import {
   generatePkcePair,
 } from './security/crypto-shield';
 import { dbRepo, StoredUser } from './db/repository';
+import { pgDriver } from './db/pg-driver';
 import { queueCacheManager } from './infra/queue-cache';
 import { executeLlmPrompt } from './services/llm-gateway';
 import { mailService } from './services/mail-service';
@@ -57,23 +58,37 @@ import {
   PublicPlatformStatus,
   OAuthProviderId,
   PublicAuthConfig,
+  ApiKeyScope,
+  ApiKeyView,
+  OrganizationPlan,
+  OrganizationRole,
 } from '@kore-base/shared';
 
 interface AuthenticatedRequest extends Request {
   auth?: JwtClaims;
+  apiKey?: ApiKeyView;
   authViaCookie?: boolean;
   rawBody?: Buffer;
   requestId?: string;
 }
 
 const SESSION_COOKIE_NAME = 'kore_session';
+const REFRESH_COOKIE_NAME = 'kore_refresh';
 const OAUTH_STATE_COOKIE = 'kore_oauth_state';
 const WEBHOOK_TOLERANCE_SECONDS = 300;
 const MAX_QUEUE_PAYLOAD_BYTES = 8192;
+const ALLOWED_API_KEY_SCOPES: ApiKeyScope[] = [
+  'metrics:read',
+  'users:read',
+  'storage:write',
+  'llm:execute',
+  'webhooks:trigger',
+];
 const VALID_ADMIN_SPA_PATHS = new Set([
   '/',
   '/login',
   '/dashboard',
+  '/workspace',
   '/users',
   '/settings',
   '/profile',
@@ -137,6 +152,34 @@ function clearSessionCookie(res: Response): void {
     `${SESSION_COOKIE_NAME}=`,
     'HttpOnly',
     'Path=/api',
+    'Max-Age=0',
+    'SameSite=Strict',
+  ];
+  if (env.IS_PRODUCTION) {
+    parts.push('Secure');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function setRefreshCookie(res: Response, rawRefreshToken: string): void {
+  const parts = [
+    `${REFRESH_COOKIE_NAME}=${encodeURIComponent(rawRefreshToken)}`,
+    'HttpOnly',
+    'Path=/api/auth',
+    `Max-Age=${env.REFRESH_TOKEN_EXPIRES_DAYS * 86400}`,
+    'SameSite=Strict',
+  ];
+  if (env.IS_PRODUCTION) {
+    parts.push('Secure');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearRefreshCookie(res: Response): void {
+  const parts = [
+    `${REFRESH_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/api/auth',
     'Max-Age=0',
     'SameSite=Strict',
   ];
@@ -223,6 +266,10 @@ async function dispatchPublicWebRevalidation(
 }
 
 async function startServer() {
+  // Connect optional external PostgreSQL pool (+ SQL migrations) and Redis/BullMQ workers
+  await dbRepo.initializeExternalDrivers();
+  await queueCacheManager.initialize();
+
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', env.TRUST_PROXY);
@@ -335,7 +382,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Authorization, Content-Type, X-Requested-With, X-Request-Id'
+        'Authorization, Content-Type, X-API-Key, X-Requested-With, X-Request-Id'
       );
     }
 
@@ -385,15 +432,15 @@ async function startServer() {
       const settings = dbRepo.getSiteSettings();
       snapshot = {
         name: 'Kore Base',
-        version: '2.1.0',
+        version: '2.2.0',
         status: settings.flags.maintenanceMode ? 'maintenance' : 'operational',
         locales: ['pt-BR', 'es', 'en'],
         capabilities: [
-          'TOTP 2FA + Backup Codes & OAuth 2.0 PKCE',
-          'Passwordless Magic Link & Email Verification',
-          'S3 / Cloudflare R2 / Local Object Storage',
-          'Real-Time Feature Flags & HMAC Cache Purge',
-          'Server-Side Multi-LLM Gateway',
+          'Native PostgreSQL Pool + Auto SQL Migrations & Redis/BullMQ',
+          'Device Sessions + Rotating Refresh Tokens (Reuse Detection)',
+          'Multi-Tenant Organizations, Team Invites & Scoped API Keys',
+          'TOTP 2FA + Backup Codes, OAuth 2.0 PKCE & Magic Link',
+          'S3 / Cloudflare R2 Storage & Real-Time Feature Flags',
         ],
         announcementBanner: settings.announcementBanner,
         headlines: {
@@ -453,10 +500,45 @@ async function startServer() {
   });
 
   // ==========================================================================
-  // 5. JWT AUTHENTICATION (BEARER + HTTPONLY COOKIE + REVOCATION) & RBAC
+  // 5. JWT + SCOPED API KEY (kb_live_...) + DEVICE SESSION & RBAC MIDDLEWARES
   // ==========================================================================
   const requireAuth = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     const header = req.headers.authorization;
+    const apiKeyHeader = req.headers['x-api-key'];
+    const rawApiKeyCandidate =
+      typeof apiKeyHeader === 'string' && apiKeyHeader.startsWith('kb_live_')
+        ? apiKeyHeader.trim()
+        : header && header.startsWith('Bearer kb_live_')
+          ? header.slice('Bearer '.length).trim()
+          : '';
+
+    // Branch A: Scoped Machine API Key Authentication (`kb_live_...`)
+    if (rawApiKeyCandidate) {
+      const verifiedKey = dbRepo.verifyScopedApiKey(rawApiKeyCandidate);
+      if (!verifiedKey) {
+        res.status(401).json({ error: 'Invalid, expired, or revoked API key' });
+        return;
+      }
+      const owner = dbRepo.findStoredUserById(verifiedKey.ownerId);
+      if (!owner || owner.status === UserStatus.SUSPENDED) {
+        res.status(403).json({ error: 'API key owner account is suspended or removed' });
+        return;
+      }
+      req.apiKey = verifiedKey;
+      req.auth = {
+        sub: owner.id,
+        email: owner.email,
+        role: owner.role,
+        tv: owner.tokenVersion ?? 0,
+        iat: 0,
+        exp: 0,
+        iss: 'kore-api-key',
+      };
+      next();
+      return;
+    }
+
+    // Branch B: Interactive User JWT (Bearer header or HttpOnly cookie)
     let token = '';
     let viaCookie = false;
 
@@ -503,6 +585,12 @@ async function startServer() {
       return;
     }
 
+    if (claims.sid && !dbRepo.validateAndTouchSession(claims.sid, storedUser.id)) {
+      if (viaCookie) clearSessionCookie(res);
+      res.status(401).json({ error: 'Device session revoked or expired. Please sign in again.' });
+      return;
+    }
+
     req.authViaCookie = viaCookie;
     req.auth = {
       ...claims,
@@ -512,6 +600,47 @@ async function startServer() {
     };
     next();
   };
+
+  /** Blocks machine API keys from calling interactive account/credential management endpoints. */
+  const requireInteractiveSession = (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => {
+    if (req.apiKey) {
+      res.status(403).json({
+        error: 'Interactive user session required (API keys cannot manage credentials or settings)',
+      });
+      return;
+    }
+    next();
+  };
+
+  /** Enforces least-privilege scope when authenticated via a `kb_live_...` API key. */
+  const requireScope =
+    (scope: ApiKeyScope) => (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      if (!req.apiKey) {
+        next();
+        return;
+      }
+      if (!req.apiKey.scopes.includes(scope)) {
+        dbRepo.appendAuditLog({
+          actorId: req.auth?.sub || null,
+          actorEmail: req.auth?.email || 'apikey',
+          actorRole: 'apikey',
+          action: 'API_KEY_SCOPE_DENIED',
+          category: 'security',
+          resource: req.originalUrl,
+          status: 'warning',
+          ipAddress: getClientIp(req),
+          latencyMs: 1,
+          metadata: { keyPrefix: req.apiKey.keyPrefix, requiredScope: scope },
+        });
+        res.status(403).json({ error: `API key lacks required scope: ${scope}` });
+        return;
+      }
+      next();
+    };
 
   const requireAdmin = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (
@@ -548,11 +677,12 @@ async function startServer() {
     res: Response;
     stored: StoredUser;
     ip: string;
+    userAgent?: string;
     source: 'password' | 'oauth_google' | 'oauth_github' | 'magic_link';
     resource: string;
     startMs: number;
   }): void {
-    const { res, stored, ip, source, resource, startMs } = params;
+    const { res, stored, ip, userAgent, source, resource, startMs } = params;
     const settings = dbRepo.getSiteSettings();
 
     if (settings.flags.maintenanceMode && stored.role !== UserRole.ADMIN) {
@@ -590,18 +720,25 @@ async function startServer() {
 
     authIdentityLimiter.reset(`login:${stored.email}`);
     const verifiedUser = dbRepo.recordSuccessfulLogin(stored.id)!;
+    const { sessionId, rawRefreshToken } = dbRepo.createDeviceSession({
+      userId: verifiedUser.id,
+      ipAddress: ip,
+      userAgent,
+    });
     const token = signJwt(
       {
         sub: verifiedUser.id,
         email: verifiedUser.email,
         role: verifiedUser.role,
         tv: stored.tokenVersion ?? 0,
+        sid: sessionId,
       },
       env.JWT_SECRET,
       env.JWT_EXPIRES_IN_SECONDS
     );
 
     setSessionCookie(res, token);
+    setRefreshCookie(res, rawRefreshToken);
     invalidateDashboardCache();
     dbRepo.appendAuditLog({
       actorId: verifiedUser.id,
@@ -701,6 +838,7 @@ async function startServer() {
         res,
         stored,
         ip,
+        userAgent: req.headers['user-agent'],
         source: 'password',
         resource: '/api/auth/login',
         startMs: start,
@@ -780,18 +918,25 @@ async function startServer() {
     authIdentityLimiter.reset(`mfa:${stored.email}`);
     authIdentityLimiter.reset(`login:${stored.email}`);
     const verifiedUser = dbRepo.recordSuccessfulLogin(stored.id)!;
+    const { sessionId, rawRefreshToken } = dbRepo.createDeviceSession({
+      userId: verifiedUser.id,
+      ipAddress: ip,
+      userAgent: req.headers['user-agent'],
+    });
     const token = signJwt(
       {
         sub: verifiedUser.id,
         email: verifiedUser.email,
         role: verifiedUser.role,
         tv: stored.tokenVersion ?? 0,
+        sid: sessionId,
       },
       env.JWT_SECRET,
       env.JWT_EXPIRES_IN_SECONDS
     );
 
     setSessionCookie(res, token);
+    setRefreshCookie(res, rawRefreshToken);
     invalidateDashboardCache();
     dbRepo.appendAuditLog({
       actorId: verifiedUser.id,
@@ -892,13 +1037,19 @@ async function startServer() {
           })
           .catch(() => undefined);
 
+        const { sessionId, rawRefreshToken } = dbRepo.createDeviceSession({
+          userId: user.id,
+          ipAddress: ip,
+          userAgent: req.headers['user-agent'],
+        });
         const token = signJwt(
-          { sub: user.id, email: user.email, role: user.role, tv: 0 },
+          { sub: user.id, email: user.email, role: user.role, tv: 0, sid: sessionId },
           env.JWT_SECRET,
           env.JWT_EXPIRES_IN_SECONDS
         );
 
         setSessionCookie(res, token);
+        setRefreshCookie(res, rawRefreshToken);
         invalidateDashboardCache();
         dbRepo.appendAuditLog({
           actorId: user.id,
@@ -1124,6 +1275,7 @@ async function startServer() {
       res,
       stored,
       ip,
+      userAgent: req.headers['user-agent'],
       source: 'magic_link',
       resource: '/api/auth/magic-link/verify',
       startMs: start,
@@ -1259,6 +1411,7 @@ async function startServer() {
       res,
       stored,
       ip: getClientIp(req),
+      userAgent: req.headers['user-agent'],
       source: claims.provider === 'google' ? 'oauth_google' : 'oauth_github',
       resource: '/api/auth/oauth/exchange',
       startMs: start,
@@ -1312,6 +1465,7 @@ async function startServer() {
         res,
         stored: linked.stored,
         ip: getClientIp(req),
+        userAgent: req.headers['user-agent'],
         source: provider === 'google' ? 'oauth_google' : 'oauth_github',
         resource: '/api/auth/oauth/dev-simulate',
         startMs: start,
@@ -1319,10 +1473,86 @@ async function startServer() {
     })
   );
 
+  // Rotating Refresh Token Endpoint (with stolen-token reuse detection)
+  app.post('/api/auth/refresh', (req: AuthenticatedRequest, res: Response) => {
+    const start = Date.now();
+    const ip = getClientIp(req);
+    const fetchSite = req.headers['sec-fetch-site'];
+    if (typeof fetchSite === 'string' && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+      res.status(403).json({ error: 'Cross-site refresh request blocked' });
+      return;
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    const rawRefresh =
+      cookies[REFRESH_COOKIE_NAME] ||
+      (typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '');
+
+    const outcome = dbRepo.rotateRefreshSession(rawRefresh, ip);
+    if (outcome.status === 'reuse_detected') {
+      clearSessionCookie(res);
+      clearRefreshCookie(res);
+      const targetUser = dbRepo.findStoredUserById(outcome.session.userId);
+      dbRepo.appendAuditLog({
+        actorId: outcome.session.userId,
+        actorEmail: targetUser?.email || 'unknown',
+        actorRole: targetUser?.role || 'unknown',
+        action: 'AUTH_REFRESH_TOKEN_REUSE_DETECTED',
+        category: 'security',
+        resource: '/api/auth/refresh',
+        status: 'error',
+        ipAddress: ip,
+        latencyMs: Date.now() - start,
+        metadata: { revokedSessionId: outcome.session.id },
+      });
+      res
+        .status(401)
+        .json({ error: 'Refresh token reuse detected. Device session revoked for safety.' });
+      return;
+    }
+
+    if (outcome.status === 'invalid') {
+      clearSessionCookie(res);
+      clearRefreshCookie(res);
+      res.status(401).json({ error: 'Invalid or expired refresh token' });
+      return;
+    }
+
+    const stored = dbRepo.findStoredUserById(outcome.session.userId);
+    if (!stored || stored.status === UserStatus.SUSPENDED) {
+      clearSessionCookie(res);
+      clearRefreshCookie(res);
+      res.status(403).json({ error: 'Account unavailable' });
+      return;
+    }
+
+    const publicUser = dbRepo.toPublicUser(stored);
+    const token = signJwt(
+      {
+        sub: publicUser.id,
+        email: publicUser.email,
+        role: publicUser.role,
+        tv: stored.tokenVersion ?? 0,
+        sid: outcome.session.id,
+      },
+      env.JWT_SECRET,
+      env.JWT_EXPIRES_IN_SECONDS
+    );
+
+    setSessionCookie(res, token);
+    setRefreshCookie(res, outcome.newRawRefreshToken);
+    res.json({ token, user: publicUser });
+  });
+
   app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const start = Date.now();
-    dbRepo.revokeSessions(req.auth!.sub);
+    if (req.auth?.sid && req.query.all !== 'true') {
+      dbRepo.revokeSessionById(req.auth.sub, req.auth.sid);
+    } else {
+      dbRepo.revokeSessions(req.auth!.sub);
+    }
     clearSessionCookie(res);
+    clearRefreshCookie(res);
     dbRepo.appendAuditLog({
       actorId: req.auth!.sub,
       actorEmail: req.auth!.email,
@@ -1333,7 +1563,9 @@ async function startServer() {
       status: 'success',
       ipAddress: getClientIp(req),
       latencyMs: Date.now() - start,
-      metadata: {},
+      metadata: {
+        scope: req.auth?.sid && req.query.all !== 'true' ? 'current_device' : 'all_devices',
+      },
     });
     res.json({ success: true });
   });
@@ -1492,28 +1724,39 @@ async function startServer() {
   });
 
   // ==========================================================================
-  // 7. DASHBOARD METRICS (ACCESSIBLE TO ADMIN & CLIENT)
+  // 7. DASHBOARD METRICS (ACCESSIBLE TO ADMIN, CLIENT & metrics:read API KEYS)
   // ==========================================================================
-  app.get('/api/dashboard/metrics', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    const requested = Number(req.query.days);
-    const days = requested === 7 || requested === 14 ? requested : 30;
-    const cacheKey = `dashboard:summary:${days}`;
-    const cached = queueCacheManager.getCache(cacheKey);
-    if (cached) {
-      res.json(cached);
-      return;
+  app.get(
+    '/api/dashboard/metrics',
+    requireAuth,
+    requireScope('metrics:read'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const requested = Number(req.query.days);
+      const days = requested === 7 || requested === 14 ? requested : 30;
+      const cacheKey = `dashboard:summary:${days}`;
+      const cached = queueCacheManager.getCache(cacheKey);
+      if (cached) {
+        res.json(cached);
+        return;
+      }
+      const summary = dbRepo.getDashboardSummary(days);
+      queueCacheManager.setCache(cacheKey, summary, 30);
+      res.json(summary);
     }
-    const summary = dbRepo.getDashboardSummary(days);
-    queueCacheManager.setCache(cacheKey, summary, 30);
-    res.json(summary);
-  });
+  );
 
   // ==========================================================================
   // 8. USER MANAGEMENT CRUD (STRICTLY ADMIN ONLY + LAST-ADMIN PROTECTION)
   // ==========================================================================
-  app.get('/api/users', requireAuth, requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
-    res.json({ users: dbRepo.listUsers() });
-  });
+  app.get(
+    '/api/users',
+    requireAuth,
+    requireAdmin,
+    requireScope('users:read'),
+    (_req: AuthenticatedRequest, res: Response) => {
+      res.json({ users: dbRepo.listUsers() });
+    }
+  );
 
   app.post(
     '/api/users',
@@ -1984,18 +2227,422 @@ async function startServer() {
     })
   );
 
+  // Device Sessions Management (Profile UI)
+  app.get(
+    '/api/profile/sessions',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      res.json({
+        sessions: dbRepo.listUserSessions(req.auth!.sub, req.auth!.sid),
+      });
+    }
+  );
+
+  app.delete(
+    '/api/profile/sessions/:sessionId',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const targetSid = String(req.params.sessionId);
+      const revoked = dbRepo.revokeSessionById(req.auth!.sub, targetSid);
+      if (!revoked) {
+        res.status(404).json({ error: 'Device session not found' });
+        return;
+      }
+      if (req.auth!.sid === targetSid) {
+        clearSessionCookie(res);
+        clearRefreshCookie(res);
+      }
+      dbRepo.appendAuditLog({
+        actorId: req.auth!.sub,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        action: 'PROFILE_DEVICE_SESSION_REVOKED',
+        category: 'security',
+        resource: `/api/profile/sessions/${targetSid}`,
+        status: 'warning',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: { isCurrent: req.auth!.sid === targetSid },
+      });
+      res.json({ revoked: true });
+    }
+  );
+
+  app.post(
+    '/api/profile/sessions/revoke-others',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const revokedCount = dbRepo.revokeOtherSessions(req.auth!.sub, req.auth!.sid);
+      dbRepo.appendAuditLog({
+        actorId: req.auth!.sub,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        action: 'PROFILE_OTHER_SESSIONS_REVOKED',
+        category: 'security',
+        resource: '/api/profile/sessions/revoke-others',
+        status: 'warning',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: { revokedCount },
+      });
+      res.json({ revokedCount });
+    }
+  );
+
+  // ==========================================================================
+  // 9B. MULTI-TENANT ORGANIZATIONS, TEAM INVITATIONS & SCOPED API KEYS
+  // ==========================================================================
+  app.get('/api/organizations', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const includeAll = req.auth!.role === UserRole.ADMIN && req.query.all === 'true';
+    res.json({
+      organizations: dbRepo.listOrganizationsForUser(req.auth!.sub, includeAll),
+    });
+  });
+
+  app.post(
+    '/api/organizations',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const name = sanitizeInput(req.body?.name, 120);
+      const plan: OrganizationPlan = ['free', 'pro', 'enterprise'].includes(req.body?.plan)
+        ? req.body.plan
+        : 'pro';
+      if (!name) {
+        res.status(400).json({ error: 'Organization name is required' });
+        return;
+      }
+      const owner = dbRepo.findUserById(req.auth!.sub);
+      if (!owner) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+
+      const organization = dbRepo.createOrganization({ name, plan, owner });
+      dbRepo.appendAuditLog({
+        actorId: owner.id,
+        actorEmail: owner.email,
+        actorRole: owner.role,
+        action: 'ORGANIZATION_CREATED',
+        category: 'organizations',
+        resource: `/api/organizations/${organization.id}`,
+        status: 'success',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: { slug: organization.slug, plan: organization.plan },
+      });
+
+      res.status(201).json({ organization });
+    }
+  );
+
+  app.get(
+    '/api/organizations/:orgId/members',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const orgId = String(req.params.orgId);
+      const org = dbRepo.findOrganizationById(orgId);
+      if (!org) {
+        res.status(404).json({ error: 'Organization not found' });
+        return;
+      }
+      const myRole = dbRepo.getOrganizationRole(orgId, req.auth!.sub);
+      if (!myRole && req.auth!.role !== UserRole.ADMIN) {
+        res.status(403).json({ error: 'Not a member of this organization' });
+        return;
+      }
+      res.json(dbRepo.listOrganizationMembers(orgId));
+    }
+  );
+
+  app.post(
+    '/api/organizations/:orgId/invites',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const orgId = String(req.params.orgId);
+      const org = dbRepo.findOrganizationById(orgId);
+      if (!org) {
+        res.status(404).json({ error: 'Organization not found' });
+        return;
+      }
+      const myRole = dbRepo.getOrganizationRole(orgId, req.auth!.sub);
+      const canInvite =
+        req.auth!.role === UserRole.ADMIN || myRole === 'owner' || myRole === 'admin';
+      if (!canInvite) {
+        res.status(403).json({ error: 'Only organization owners or admins can invite members' });
+        return;
+      }
+
+      const email = sanitizeInput(req.body?.email, 160).toLowerCase();
+      const role: OrganizationRole = ['admin', 'member', 'seller'].includes(req.body?.role)
+        ? req.body.role
+        : 'member';
+      if (!isValidEmail(email)) {
+        res.status(400).json({ error: 'Valid invitee email is required' });
+        return;
+      }
+
+      const { invite, rawToken } = dbRepo.createOrganizationInvite({
+        orgId,
+        email,
+        role,
+        invitedByEmail: req.auth!.email,
+      });
+
+      void mailService
+        .sendOrganizationInviteEmail({
+          to: email,
+          organizationName: org.name,
+          invitedByEmail: req.auth!.email,
+          role,
+          rawToken,
+        })
+        .catch(() => undefined);
+
+      dbRepo.appendAuditLog({
+        actorId: req.auth!.sub,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        action: 'ORGANIZATION_INVITE_CREATED',
+        category: 'organizations',
+        resource: `/api/organizations/${orgId}/invites`,
+        status: 'success',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: { invitedEmail: maskEmail(email), assignedRole: role },
+      });
+
+      res.status(201).json({
+        invite,
+        ...(env.AUTH_DEV_TOKEN_PREVIEW ? { devInviteToken: rawToken } : {}),
+      });
+    }
+  );
+
+  app.post(
+    '/api/organizations/invites/accept',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const rawToken = sanitizeInput(req.body?.token, 160);
+      if (!rawToken) {
+        res.status(400).json({ error: 'Invitation token is required' });
+        return;
+      }
+      const user = dbRepo.findUserById(req.auth!.sub);
+      if (!user) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      const organization = dbRepo.acceptOrganizationInvite({ rawToken, user });
+      if (!organization) {
+        res.status(400).json({
+          error: 'Invalid, expired, or email-mismatched organization invitation token',
+        });
+        return;
+      }
+
+      dbRepo.appendAuditLog({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        action: 'ORGANIZATION_INVITE_ACCEPTED',
+        category: 'organizations',
+        resource: `/api/organizations/${organization.id}`,
+        status: 'success',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: { slug: organization.slug },
+      });
+
+      res.json({ organization });
+    }
+  );
+
+  app.delete(
+    '/api/organizations/:orgId/members/:userId',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const orgId = String(req.params.orgId);
+      const targetUserId = String(req.params.userId);
+      const myRole = dbRepo.getOrganizationRole(orgId, req.auth!.sub);
+      const allowed =
+        req.auth!.role === UserRole.ADMIN ||
+        myRole === 'owner' ||
+        myRole === 'admin' ||
+        targetUserId === req.auth!.sub;
+      if (!allowed) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      try {
+        const removed = dbRepo.removeOrganizationMember(orgId, targetUserId);
+        if (!removed) {
+          res.status(404).json({ error: 'Member not found' });
+          return;
+        }
+        dbRepo.appendAuditLog({
+          actorId: req.auth!.sub,
+          actorEmail: req.auth!.email,
+          actorRole: req.auth!.role,
+          action: 'ORGANIZATION_MEMBER_REMOVED',
+          category: 'organizations',
+          resource: `/api/organizations/${orgId}/members/${targetUserId}`,
+          status: 'warning',
+          ipAddress: getClientIp(req),
+          latencyMs: Date.now() - start,
+          metadata: {},
+        });
+        res.json({ removed: true });
+      } catch (err: unknown) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Cannot remove member' });
+      }
+    }
+  );
+
+  // Scoped Machine API Keys (`kb_live_...`)
+  app.get(
+    '/api/api-keys',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      const listAll = req.auth!.role === UserRole.ADMIN && req.query.all === 'true';
+      res.json({
+        apiKeys: dbRepo.listApiKeys(listAll ? undefined : req.auth!.sub),
+      });
+    }
+  );
+
+  app.post(
+    '/api/api-keys',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const name = sanitizeInput(req.body?.name, 100);
+      const rawScopes: unknown[] = Array.isArray(req.body?.scopes) ? req.body.scopes : [];
+      const scopes = rawScopes.filter((s): s is ApiKeyScope =>
+        typeof s === 'string' && (ALLOWED_API_KEY_SCOPES as string[]).includes(s)
+      );
+      if (!name || scopes.length === 0) {
+        res.status(400).json({ error: 'Key name and at least one valid scope are required' });
+        return;
+      }
+
+      const adminOnlyScopes: ApiKeyScope[] = ['users:read', 'llm:execute', 'webhooks:trigger'];
+      if (
+        req.auth!.role !== UserRole.ADMIN &&
+        scopes.some((s) => adminOnlyScopes.includes(s))
+      ) {
+        res.status(403).json({
+          error: 'Client accounts can only issue metrics:read and storage:write API keys',
+        });
+        return;
+      }
+
+      const orgId =
+        typeof req.body?.organizationId === 'string' && req.body.organizationId
+          ? sanitizeInput(req.body.organizationId, 64)
+          : null;
+      const expiresInDays = Number(req.body?.expiresInDays) || 90;
+
+      const { apiKey, rawKey } = dbRepo.createApiKey({
+        name,
+        ownerId: req.auth!.sub,
+        ownerEmail: req.auth!.email,
+        organizationId: orgId,
+        scopes,
+        expiresInDays,
+      });
+
+      dbRepo.appendAuditLog({
+        actorId: req.auth!.sub,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        action: 'API_KEY_ISSUED',
+        category: 'apikeys',
+        resource: `/api/api-keys/${apiKey.id}`,
+        status: 'success',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: { keyPrefix: apiKey.keyPrefix, scopesCount: scopes.length },
+      });
+
+      res.status(201).json({ apiKey, rawKey });
+    }
+  );
+
+  app.delete(
+    '/api/api-keys/:id',
+    requireAuth,
+    requireInteractiveSession,
+    (req: AuthenticatedRequest, res: Response) => {
+      const start = Date.now();
+      const keyId = String(req.params.id);
+      const existing = dbRepo.findApiKeyById(keyId);
+      if (!existing) {
+        res.status(404).json({ error: 'API key not found' });
+        return;
+      }
+      if (
+        !canAccessResource({
+          actorRole: req.auth!.role,
+          actorId: req.auth!.sub,
+          requiredRole: UserRole.CLIENT,
+          resourceOwnerId: existing.ownerId,
+        })
+      ) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+
+      const revoked = dbRepo.revokeApiKey(keyId);
+      dbRepo.appendAuditLog({
+        actorId: req.auth!.sub,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        action: 'API_KEY_REVOKED',
+        category: 'apikeys',
+        resource: `/api/api-keys/${keyId}`,
+        status: 'warning',
+        ipAddress: getClientIp(req),
+        latencyMs: Date.now() - start,
+        metadata: { keyPrefix: existing.keyPrefix },
+      });
+
+      res.json({ revoked: Boolean(revoked) });
+    }
+  );
+
   // ==========================================================================
   // 10. OBJECT STORAGE ROUTES (S3 / CLOUDFLARE R2 / LOCAL FALLBACK)
   // ==========================================================================
-  app.get('/api/storage/files', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    const isAdmin = req.auth!.role === UserRole.ADMIN;
-    const files = dbRepo.listStoredFiles(isAdmin ? undefined : req.auth!.sub);
-    res.json({ files });
-  });
+  app.get(
+    '/api/storage/files',
+    requireAuth,
+    requireScope('storage:write'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const isAdmin = req.auth!.role === UserRole.ADMIN;
+      const files = dbRepo.listStoredFiles(isAdmin ? undefined : req.auth!.sub);
+      res.json({ files });
+    }
+  );
 
   app.post(
     '/api/storage/upload',
     requireAuth,
+    requireScope('storage:write'),
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const start = Date.now();
       const filename = sanitizeInput(req.body?.filename, 180);
@@ -2231,7 +2878,9 @@ async function startServer() {
       const status: InfrastructureStatus = {
         database: {
           engine: 'PostgreSQL',
-          mode: env.POSTGRES_ENABLED ? 'native-pg-pool' : 'embedded-transactional-store',
+          mode: dbRepo.isNativePostgresConnected()
+            ? 'native-pg-pool'
+            : 'embedded-transactional-store',
           host: `${env.POSTGRES_HOST}:${env.POSTGRES_PORT}`,
           databaseName: env.POSTGRES_DB,
           poolMax: env.POSTGRES_POOL_MAX,
@@ -2340,6 +2989,7 @@ async function startServer() {
     '/api/infra/llm/execute',
     requireAuth,
     requireAdmin,
+    requireScope('llm:execute'),
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const provider = (
         ['gemini', 'openrouter', 'llama'].includes(req.body?.provider)
@@ -2439,6 +3089,7 @@ async function startServer() {
     '/api/infra/revalidate',
     requireAuth,
     requireAdmin,
+    requireScope('webhooks:trigger'),
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const start = Date.now();
       const paths = Array.isArray(req.body?.paths)
@@ -2624,7 +3275,9 @@ async function startServer() {
     dbRepo.flushSync();
     server.close(() => {
       dbRepo.flushSync();
-      process.exit(0);
+      void Promise.all([pgDriver.close(), queueCacheManager.shutdown()]).finally(() => {
+        process.exit(0);
+      });
     });
     setTimeout(() => {
       dbRepo.flushSync();

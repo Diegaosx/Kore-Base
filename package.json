@@ -2,7 +2,7 @@
   "name": "kore-base",
   "description": "Kore Base Monorepo: enterprise full-stack foundation separating Public Web (SEO/GEO), Admin Console (RBAC SPA), Core API + Workers, and Shared TypeScript contracts.",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.2.0",
   "type": "module",
   "engines": {
     "node": ">=20.11"

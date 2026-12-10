@@ -154,6 +154,29 @@ class MailDeliveryService {
     });
   }
 
+  public async sendOrganizationInviteEmail(params: {
+    to: string;
+    organizationName: string;
+    invitedByEmail: string;
+    role: string;
+    rawToken: string;
+  }): Promise<MailDispatchOutcome> {
+    return this.dispatchHtmlEmail({
+      jobName: 'organization-invite',
+      to: params.to,
+      subject: `Kore Base — Invitation to ${params.organizationName}`,
+      htmlBody: `
+        <div style="font-family: sans-serif; color: #0f172a; max-width: 520px;">
+          <h2 style="margin-bottom: 8px;">Workspace Invitation</h2>
+          <p>${escapeHtml(params.invitedByEmail)} invited you to join <strong>${escapeHtml(params.organizationName)}</strong> as <code>${escapeHtml(params.role)}</code>.</p>
+          <p>Sign in to Kore Base and redeem the invitation token below in the Organizations &amp; API workspace:</p>
+          <pre style="background: #f1f5f9; padding: 12px; border-radius: 6px; font-weight: 600;">${escapeHtml(params.rawToken)}</pre>
+          <p style="font-size: 12px; color: #64748b;">This invitation expires in 7 days.</p>
+        </div>
+      `,
+    });
+  }
+
   public getSentCount(): number {
     return this.totalSent;
   }

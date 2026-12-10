@@ -34,6 +34,8 @@ import {
   signPurposeToken,
   verifyPurposeToken,
   generatePkcePair,
+  generateScopedApiKey,
+  parseDeviceLabel,
 } from './crypto-shield';
 import { UserRole } from '@kore-base/shared';
 
@@ -283,4 +285,22 @@ test('AES-256-GCM at-rest encryption, RFC 6238 TOTP + anti-replay, backup codes 
   assert.equal(pkce.codeVerifier.length >= 43, true);
   assert.equal(pkce.codeChallenge.length >= 43, true);
   assert.notEqual(pkce.codeVerifier, pkce.codeChallenge);
+
+  // Scoped API key & device label + sid JWT claim
+  const apiKey = generateScopedApiKey();
+  assert.equal(apiKey.rawKey.startsWith('kb_live_'), true);
+  assert.equal(apiKey.keyPrefix.startsWith('kb_live_'), true);
+  assert.equal(hashToken(apiKey.rawKey), apiKey.keyHash);
+
+  assert.equal(
+    parseDeviceLabel('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0'),
+    'Chrome · Windows'
+  );
+
+  const sessionJwt = signJwt(
+    { sub: 'usr_1', email: 'admin@kore.dev', role: UserRole.ADMIN, tv: 1, sid: 'ses_abc123' },
+    master,
+    3600
+  );
+  assert.equal(verifyJwt(sessionJwt, master)?.sid, 'ses_abc123');
 });

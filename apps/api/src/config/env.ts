@@ -126,6 +126,7 @@ export const env = {
   // Security & Auth
   JWT_SECRET: requireSecret('JWT_SECRET'),
   JWT_EXPIRES_IN_SECONDS: parseNumber(process.env.JWT_EXPIRES_IN_SECONDS, 8 * 3600),
+  REFRESH_TOKEN_EXPIRES_DAYS: parseNumber(process.env.REFRESH_TOKEN_EXPIRES_DAYS, 30),
   WEBHOOK_SECRET: requireSecret('WEBHOOK_SECRET'),
   RATE_LIMIT_WINDOW_MS: parseNumber(process.env.RATE_LIMIT_WINDOW_MS, 60000),
   RATE_LIMIT_MAX_REQUESTS: parseNumber(process.env.RATE_LIMIT_MAX_REQUESTS, 120),
@@ -178,6 +179,7 @@ export const env = {
 
   // PostgreSQL Standard Configuration
   POSTGRES_ENABLED: parseBoolean(process.env.POSTGRES_ENABLED, false),
+  DATABASE_URL: (process.env.DATABASE_URL || '').trim(),
   POSTGRES_HOST: process.env.POSTGRES_HOST || 'localhost',
   POSTGRES_PORT: parseNumber(process.env.POSTGRES_PORT, 5432),
   POSTGRES_USER: process.env.POSTGRES_USER || 'postgres',

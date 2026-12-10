@@ -15,6 +15,8 @@ export interface JwtClaims {
   role: UserRole;
   /** Token version: bumped on password change/reset, role change or suspension to revoke sessions. */
   tv: number;
+  /** Optional device session identifier (`ses_...`) enabling per-device session revocation. */
+  sid?: string;
   iat: number;
   exp: number;
   iss: string;
@@ -142,7 +144,7 @@ export function maskEmail(email: string): string {
  * Signs an RFC 7519 HS256 JWT token using HMAC-SHA256.
  */
 export function signJwt(
-  payload: { sub: string; email: string; role: UserRole; tv?: number },
+  payload: { sub: string; email: string; role: UserRole; tv?: number; sid?: string },
   secret: string,
   expiresInSeconds = 8 * 3600
 ): string {
@@ -153,6 +155,7 @@ export function signJwt(
     email: payload.email,
     role: payload.role,
     tv: payload.tv ?? 0,
+    ...(payload.sid ? { sid: payload.sid } : {}),
     iat: nowSec,
     exp: nowSec + expiresInSeconds,
     iss: JWT_ISSUER,
@@ -220,13 +223,57 @@ export function generateRecoveryToken(): { rawToken: string; tokenHash: string }
  * Generates a high-entropy one-time token (`kr_` recovery, `ev_` email verification, `ml_` magic link)
  * and its SHA-256 storage digest.
  */
-export function generatePrefixedToken(prefix: 'kr' | 'ev' | 'ml'): {
+export function generatePrefixedToken(prefix: 'kr' | 'ev' | 'ml' | 'rt' | 'oi'): {
   rawToken: string;
   tokenHash: string;
 } {
   const rawToken = `${prefix}_${crypto.randomBytes(24).toString('hex')}`;
   const tokenHash = hashToken(rawToken);
   return { rawToken, tokenHash };
+}
+
+/**
+ * Generates a scoped machine API key (`kb_live_<48hex>`), its safe display prefix, and SHA-256 hash.
+ */
+export function generateScopedApiKey(): {
+  rawKey: string;
+  keyPrefix: string;
+  keyHash: string;
+} {
+  const secretPart = crypto.randomBytes(24).toString('hex');
+  const rawKey = `kb_live_${secretPart}`;
+  const keyPrefix = `${rawKey.slice(0, 16)}...`;
+  const keyHash = hashToken(rawKey);
+  return { rawKey, keyPrefix, keyHash };
+}
+
+/**
+ * Extracts a concise, safe device label from a raw User-Agent header.
+ */
+export function parseDeviceLabel(userAgent: string | undefined): string {
+  const ua = String(userAgent || '').slice(0, 280);
+  if (!ua) return 'API / CLI Client';
+  const browser = ua.includes('Edg/')
+    ? 'Edge'
+    : ua.includes('Chrome/')
+      ? 'Chrome'
+      : ua.includes('Firefox/')
+        ? 'Firefox'
+        : ua.includes('Safari/')
+          ? 'Safari'
+          : 'Client';
+  const os = ua.includes('Windows')
+    ? 'Windows'
+    : ua.includes('Mac OS')
+      ? 'macOS'
+      : ua.includes('Android')
+        ? 'Android'
+        : ua.includes('iPhone') || ua.includes('iPad')
+          ? 'iOS'
+          : ua.includes('Linux')
+            ? 'Linux'
+            : 'OS';
+  return `${browser} · ${os}`;
 }
 
 export function hashToken(rawToken: string): string {

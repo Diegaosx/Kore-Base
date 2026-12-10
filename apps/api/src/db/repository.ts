@@ -13,6 +13,14 @@ import {
   StoredFileRecord,
   DynamicSiteSettings,
   FeatureFlagsConfig,
+  DeviceSessionView,
+  Organization,
+  OrganizationRole,
+  OrganizationPlan,
+  OrganizationMember,
+  OrganizationInvite,
+  ApiKeyScope,
+  ApiKeyView,
 } from '@kore-base/shared';
 import {
   hashPassword,
@@ -20,8 +28,12 @@ import {
   hashToken,
   verifyPassword,
   generateStrongPassword,
+  generatePrefixedToken,
+  generateScopedApiKey,
+  parseDeviceLabel,
 } from '../security/crypto-shield';
 import { env } from '../config/env';
+import { pgDriver } from './pg-driver';
 
 export interface StoredUser extends User {
   passwordHash: string;
@@ -45,6 +57,38 @@ export interface PasswordResetRecord {
   createdAt: string;
 }
 
+export interface StoredDeviceSession {
+  id: string;
+  userId: string;
+  refreshTokenHash: string;
+  previousRefreshHash: string | null;
+  deviceLabel: string;
+  userAgent: string;
+  ipAddress: string;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+}
+
+export interface StoredOrganization {
+  id: string;
+  name: string;
+  slug: string;
+  plan: OrganizationPlan;
+  ownerId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredOrganizationInvite extends OrganizationInvite {
+  tokenHash: string;
+}
+
+export interface StoredApiKey extends ApiKeyView {
+  keyHash: string;
+}
+
 interface DatabaseSchemaState {
   users: StoredUser[];
   passwordResets: PasswordResetRecord[];
@@ -52,6 +96,11 @@ interface DatabaseSchemaState {
   metricsDaily: DailyMetricPoint[];
   storedFiles: StoredFileRecord[];
   siteSettings: DynamicSiteSettings;
+  userSessions: StoredDeviceSession[];
+  organizations: StoredOrganization[];
+  organizationMembers: OrganizationMember[];
+  organizationInvites: StoredOrganizationInvite[];
+  apiKeys: StoredApiKey[];
 }
 
 const DATA_DIR = env.DATA_DIR;
@@ -62,6 +111,18 @@ const MAX_METRIC_DAYS = 400;
 const DEMO_ADMIN_EMAIL = 'admin@kore.dev';
 const DEMO_ADMIN_PASSWORD = 'Admin@123456';
 const DEMO_CLIENT_PASSWORD = 'Cliente@123456';
+
+function slugify(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || `org-${crypto.randomBytes(3).toString('hex')}`
+  );
+}
 
 function createDefaultSiteSettings(nowIso = new Date().toISOString()): DynamicSiteSettings {
   return {
@@ -82,7 +143,9 @@ function createDefaultSiteSettings(nowIso = new Date().toISOString()): DynamicSi
   };
 }
 
-function normalizeStoredUser(raw: Partial<StoredUser> & Pick<StoredUser, 'id' | 'name' | 'email' | 'passwordHash'>): StoredUser {
+function normalizeStoredUser(
+  raw: Partial<StoredUser> & Pick<StoredUser, 'id' | 'name' | 'email' | 'passwordHash'>
+): StoredUser {
   const nowIso = new Date().toISOString();
   return {
     role: UserRole.CLIENT,
@@ -210,6 +273,43 @@ function createDemoSeed(): DatabaseSchemaState {
     }),
   ];
 
+  const defaultOrg: StoredOrganization = {
+    id: 'org_kore_hq',
+    name: 'Kore Enterprise HQ',
+    slug: 'kore-hq',
+    plan: 'enterprise',
+    ownerId: 'usr_admin_01',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const defaultMembers: OrganizationMember[] = [
+    {
+      organizationId: 'org_kore_hq',
+      userId: 'usr_admin_01',
+      userName: 'Rafael Araujo',
+      userEmail: DEMO_ADMIN_EMAIL,
+      role: 'owner',
+      joinedAt: nowIso,
+    },
+    {
+      organizationId: 'org_kore_hq',
+      userId: 'usr_admin_02',
+      userName: 'Elena Rostova',
+      userEmail: 'elena.rostova@kore.dev',
+      role: 'admin',
+      joinedAt: nowIso,
+    },
+    {
+      organizationId: 'org_kore_hq',
+      userId: 'usr_client_01',
+      userName: 'Beatriz Monteiro',
+      userEmail: 'cliente@kore.dev',
+      role: 'member',
+      joinedAt: nowIso,
+    },
+  ];
+
   const auditLogs: AuditLog[] = [
     {
       id: 'log_seed_01',
@@ -223,7 +323,7 @@ function createDemoSeed(): DatabaseSchemaState {
       status: 'success',
       ipAddress: '10.24.0.1',
       latencyMs: 2,
-      metadata: { jwtAlg: 'HS256', mfaTotp: 'ready', oauthPkce: 'ready' },
+      metadata: { jwtAlg: 'HS256', multiTenant: 'active', apiKeys: 'scoped' },
     },
   ];
 
@@ -234,6 +334,11 @@ function createDemoSeed(): DatabaseSchemaState {
     metricsDaily: buildMetricsSeries(now, initialUsers.length, true),
     storedFiles: [],
     siteSettings: createDefaultSiteSettings(nowIso),
+    userSessions: [],
+    organizations: [defaultOrg],
+    organizationMembers: defaultMembers,
+    organizationInvites: [],
+    apiKeys: [],
   };
 }
 
@@ -248,8 +353,9 @@ function createBootstrapSeed(): DatabaseSchemaState {
   }
   const now = new Date();
   const nowIso = now.toISOString();
+  const adminId = `usr_${crypto.randomBytes(8).toString('hex')}`;
   const admin = normalizeStoredUser({
-    id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+    id: adminId,
     name: env.ADMIN_BOOTSTRAP_NAME,
     email,
     passwordHash: hashPasswordSync(password),
@@ -261,6 +367,7 @@ function createBootstrapSeed(): DatabaseSchemaState {
     createdAt: nowIso,
     updatedAt: nowIso,
   });
+  const orgId = `org_${crypto.randomBytes(6).toString('hex')}`;
   return {
     users: [admin],
     passwordResets: [],
@@ -268,11 +375,59 @@ function createBootstrapSeed(): DatabaseSchemaState {
     metricsDaily: buildMetricsSeries(now, 1, false),
     storedFiles: [],
     siteSettings: createDefaultSiteSettings(nowIso),
+    userSessions: [],
+    organizations: [
+      {
+        id: orgId,
+        name: 'Primary Organization',
+        slug: 'primary-org',
+        plan: 'enterprise',
+        ownerId: adminId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+    organizationMembers: [
+      {
+        organizationId: orgId,
+        userId: adminId,
+        userName: admin.name,
+        userEmail: admin.email,
+        role: 'owner',
+        joinedAt: nowIso,
+      },
+    ],
+    organizationInvites: [],
+    apiKeys: [],
   };
 }
 
 function createInitialSeed(): DatabaseSchemaState {
   return env.SEED_DEMO_DATA ? createDemoSeed() : createBootstrapSeed();
+}
+
+function normalizeLoadedState(parsed: Partial<DatabaseSchemaState>): DatabaseSchemaState {
+  const defaults = createDefaultSiteSettings();
+  return {
+    users: (parsed.users || []).map((u) => normalizeStoredUser(u)),
+    passwordResets: parsed.passwordResets ?? [],
+    auditLogs: parsed.auditLogs ?? [],
+    metricsDaily: parsed.metricsDaily ?? [],
+    storedFiles: parsed.storedFiles ?? [],
+    siteSettings: {
+      ...defaults,
+      ...(parsed.siteSettings || {}),
+      flags: {
+        ...defaults.flags,
+        ...(parsed.siteSettings?.flags || {}),
+      },
+    },
+    userSessions: parsed.userSessions ?? [],
+    organizations: parsed.organizations ?? [],
+    organizationMembers: parsed.organizationMembers ?? [],
+    organizationInvites: parsed.organizationInvites ?? [],
+    apiKeys: parsed.apiKeys ?? [],
+  };
 }
 
 class PostgresRepository {
@@ -282,33 +437,39 @@ class PostgresRepository {
   private dirty = false;
 
   constructor() {
-    this.state = this.loadOrInitialize();
+    this.state = this.loadOrInitializeLocal();
     this.assertNoDemoCredentialsInProduction();
   }
 
-  private loadOrInitialize(): DatabaseSchemaState {
+  /**
+   * Connects the real PostgreSQL pool (`pgDriver`) when `POSTGRES_ENABLED=true`,
+   * executes SQL migrations, and hydrates or seeds the primary state in PostgreSQL.
+   */
+  public async initializeExternalDrivers(): Promise<void> {
+    const pgConnected = await pgDriver.initialize();
+    if (!pgConnected) return;
+
+    const remoteSnapshot = await pgDriver.loadSnapshot<Partial<DatabaseSchemaState>>();
+    if (remoteSnapshot && Array.isArray(remoteSnapshot.users) && remoteSnapshot.users.length > 0) {
+      this.state = normalizeLoadedState(remoteSnapshot);
+      this.assertNoDemoCredentialsInProduction();
+    } else {
+      await pgDriver.saveSnapshot(this.state);
+    }
+  }
+
+  public isNativePostgresConnected(): boolean {
+    return pgDriver.isActive();
+  }
+
+  private loadOrInitializeLocal(): DatabaseSchemaState {
     fs.mkdirSync(DATA_DIR, { recursive: true });
 
     if (fs.existsSync(DB_FILE)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as Partial<DatabaseSchemaState>;
         if (parsed && Array.isArray(parsed.users) && parsed.users.length > 0) {
-          const defaults = createDefaultSiteSettings();
-          return {
-            users: parsed.users.map((u) => normalizeStoredUser(u)),
-            passwordResets: parsed.passwordResets ?? [],
-            auditLogs: parsed.auditLogs ?? [],
-            metricsDaily: parsed.metricsDaily ?? [],
-            storedFiles: parsed.storedFiles ?? [],
-            siteSettings: {
-              ...defaults,
-              ...(parsed.siteSettings || {}),
-              flags: {
-                ...defaults.flags,
-                ...(parsed.siteSettings?.flags || {}),
-              },
-            },
-          };
+          return normalizeLoadedState(parsed);
         }
       } catch (err) {
         const backup = path.join(DATA_DIR, `kore_postgres_store.corrupt-${Date.now()}.json`);
@@ -363,8 +524,12 @@ class PostgresRepository {
     this.dirty = false;
     const tmp = `${DB_FILE}.${process.pid}.tmp`;
     try {
-      await fs.promises.writeFile(tmp, JSON.stringify(this.state), { encoding: 'utf8', mode: 0o600 });
+      const serialized = JSON.stringify(this.state);
+      await fs.promises.writeFile(tmp, serialized, { encoding: 'utf8', mode: 0o600 });
       await fs.promises.rename(tmp, DB_FILE);
+      if (pgDriver.isActive()) {
+        await pgDriver.saveSnapshot(this.state);
+      }
     } catch (err) {
       this.dirty = true;
       console.error('[db] Failed to persist store', err);
@@ -379,6 +544,9 @@ class PostgresRepository {
     if (!this.dirty) return;
     try {
       this.writeAtomicSync(this.state);
+      if (pgDriver.isActive()) {
+        void pgDriver.saveSnapshot(this.state);
+      }
       this.dirty = false;
     } catch (err) {
       console.error('[db] Failed to flush store on shutdown', err);
@@ -400,6 +568,12 @@ class PostgresRepository {
 
   private bumpTokenVersion(user: StoredUser): void {
     user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+    const nowIso = new Date().toISOString();
+    for (const s of this.state.userSessions) {
+      if (s.userId === user.id && s.revokedAt === null) {
+        s.revokedAt = nowIso;
+      }
+    }
   }
 
   public incrementTodayMetric(field: 'loginsCount' | 'actionsCount' | 'usersCount'): void {
@@ -470,6 +644,152 @@ class PostgresRepository {
     return this.toPublicUser(stored);
   }
 
+  // ==========================================================================
+  // DEVICE SESSIONS & ROTATING REFRESH TOKENS (WITH REUSE DETECTION)
+  // ==========================================================================
+  public createDeviceSession(params: {
+    userId: string;
+    ipAddress: string;
+    userAgent: string | undefined;
+    expiresInDays?: number;
+  }): { sessionId: string; rawRefreshToken: string } {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const { rawToken, tokenHash } = generatePrefixedToken('rt');
+    const sessionId = `ses_${crypto.randomBytes(8).toString('hex')}`;
+    const rawUa = String(params.userAgent || '').slice(0, 240);
+
+    const session: StoredDeviceSession = {
+      id: sessionId,
+      userId: params.userId,
+      refreshTokenHash: tokenHash,
+      previousRefreshHash: null,
+      deviceLabel: parseDeviceLabel(rawUa),
+      userAgent: rawUa || 'API Client',
+      ipAddress: params.ipAddress,
+      createdAt: nowIso,
+      lastActiveAt: nowIso,
+      expiresAt: new Date(
+        now + (params.expiresInDays ?? env.REFRESH_TOKEN_EXPIRES_DAYS) * 86400000
+      ).toISOString(),
+      revokedAt: null,
+    };
+
+    // Prune expired/revoked sessions and cap active sessions per user at 20
+    this.state.userSessions = this.state.userSessions.filter(
+      (s) => s.revokedAt === null && new Date(s.expiresAt).getTime() > now
+    );
+    const ownSessions = this.state.userSessions.filter((s) => s.userId === params.userId);
+    if (ownSessions.length >= 20) {
+      const oldest = ownSessions[ownSessions.length - 1];
+      if (oldest) oldest.revokedAt = nowIso;
+    }
+
+    this.state.userSessions.unshift(session);
+    this.persist();
+    return { sessionId, rawRefreshToken: rawToken };
+  }
+
+  public validateAndTouchSession(sessionId: string, userId: string): boolean {
+    const session = this.state.userSessions.find(
+      (s) => s.id === sessionId && s.userId === userId
+    );
+    if (!session || session.revokedAt !== null) return false;
+    const now = Date.now();
+    if (new Date(session.expiresAt).getTime() <= now) return false;
+
+    if (now - new Date(session.lastActiveAt).getTime() > 60_000) {
+      session.lastActiveAt = new Date(now).toISOString();
+      this.persist();
+    }
+    return true;
+  }
+
+  public rotateRefreshSession(
+    rawRefreshToken: string,
+    ipAddress: string
+  ):
+    | { status: 'rotated'; session: StoredDeviceSession; newRawRefreshToken: string }
+    | { status: 'reuse_detected'; session: StoredDeviceSession }
+    | { status: 'invalid' } {
+    if (!rawRefreshToken) return { status: 'invalid' };
+    const digest = hashToken(rawRefreshToken.trim());
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+
+    const reused = this.state.userSessions.find((s) => s.previousRefreshHash === digest);
+    if (reused) {
+      reused.revokedAt = nowIso;
+      this.persist();
+      return { status: 'reuse_detected', session: reused };
+    }
+
+    const active = this.state.userSessions.find(
+      (s) =>
+        s.refreshTokenHash === digest &&
+        s.revokedAt === null &&
+        new Date(s.expiresAt).getTime() > now
+    );
+    if (!active) return { status: 'invalid' };
+
+    const { rawToken: newRawRefreshToken, tokenHash: nextHash } = generatePrefixedToken('rt');
+    active.previousRefreshHash = active.refreshTokenHash;
+    active.refreshTokenHash = nextHash;
+    active.lastActiveAt = nowIso;
+    active.ipAddress = ipAddress;
+    this.persist();
+
+    return { status: 'rotated', session: active, newRawRefreshToken };
+  }
+
+  public listUserSessions(userId: string, currentSessionId?: string): DeviceSessionView[] {
+    const now = Date.now();
+    return this.state.userSessions
+      .filter(
+        (s) =>
+          s.userId === userId &&
+          s.revokedAt === null &&
+          new Date(s.expiresAt).getTime() > now
+      )
+      .map((s) => ({
+        id: s.id,
+        userId: s.userId,
+        deviceLabel: s.deviceLabel,
+        userAgent: s.userAgent,
+        ipAddress: s.ipAddress,
+        createdAt: s.createdAt,
+        lastActiveAt: s.lastActiveAt,
+        expiresAt: s.expiresAt,
+        isCurrent: Boolean(currentSessionId && s.id === currentSessionId),
+      }));
+  }
+
+  public revokeSessionById(userId: string, sessionId: string): boolean {
+    const session = this.state.userSessions.find(
+      (s) => s.id === sessionId && s.userId === userId && s.revokedAt === null
+    );
+    if (!session) return false;
+    session.revokedAt = new Date().toISOString();
+    this.persist();
+    return true;
+  }
+
+  public revokeOtherSessions(userId: string, keepSessionId?: string): number {
+    let count = 0;
+    const nowIso = new Date().toISOString();
+    for (const s of this.state.userSessions) {
+      if (s.userId === userId && s.revokedAt === null && s.id !== keepSessionId) {
+        s.revokedAt = nowIso;
+        count += 1;
+      }
+    }
+    if (count > 0) this.persist();
+    return count;
+  }
+
+  // ==========================================================================
+  // USERS CRUD
+  // ==========================================================================
   public async createUser(params: {
     name: string;
     email: string;
@@ -626,7 +946,7 @@ class PostgresRepository {
     target.twoFactorBackupHashes = backupHashes;
     target.twoFactorLastStep = matchedStep;
     target.updatedAt = new Date().toISOString();
-    this.bumpTokenVersion(target);
+    target.tokenVersion = (target.tokenVersion ?? 0) + 1;
     this.persist();
     return this.toPublicUser(target);
   }
@@ -658,7 +978,7 @@ class PostgresRepository {
     target.twoFactorBackupHashes = [];
     target.twoFactorLastStep = null;
     target.updatedAt = new Date().toISOString();
-    this.bumpTokenVersion(target);
+    target.tokenVersion = (target.tokenVersion ?? 0) + 1;
     this.persist();
     return this.toPublicUser(target);
   }
@@ -675,8 +995,285 @@ class PostgresRepository {
     if (index === -1) return false;
     this.state.users.splice(index, 1);
     this.state.passwordResets = this.state.passwordResets.filter((r) => r.userId !== id);
+    this.state.userSessions = this.state.userSessions.filter((s) => s.userId !== id);
+    this.state.organizationMembers = this.state.organizationMembers.filter((m) => m.userId !== id);
+    this.state.apiKeys = this.state.apiKeys.filter((k) => k.ownerId !== id);
     this.incrementTodayMetric('usersCount');
     return true;
+  }
+
+  // ==========================================================================
+  // MULTI-TENANT ORGANIZATIONS, TEAM MEMBERS & INVITATIONS
+  // ==========================================================================
+  public listOrganizationsForUser(userId: string, includeAll = false): Organization[] {
+    const myMemberships = new Map(
+      this.state.organizationMembers
+        .filter((m) => m.userId === userId)
+        .map((m) => [m.organizationId, m.role] as const)
+    );
+
+    const visible = includeAll
+      ? this.state.organizations
+      : this.state.organizations.filter((o) => myMemberships.has(o.id));
+
+    return visible.map((org) => ({
+      ...org,
+      membersCount: this.state.organizationMembers.filter((m) => m.organizationId === org.id)
+        .length,
+      myRole: myMemberships.get(org.id),
+    }));
+  }
+
+  public findOrganizationById(orgId: string): StoredOrganization | null {
+    return this.state.organizations.find((o) => o.id === orgId) || null;
+  }
+
+  public getOrganizationRole(orgId: string, userId: string): OrganizationRole | null {
+    const found = this.state.organizationMembers.find(
+      (m) => m.organizationId === orgId && m.userId === userId
+    );
+    return found?.role ?? null;
+  }
+
+  public createOrganization(params: {
+    name: string;
+    plan: OrganizationPlan;
+    owner: User;
+  }): Organization {
+    const baseSlug = slugify(params.name);
+    let uniqueSlug = baseSlug;
+    let suffix = 1;
+    while (this.state.organizations.some((o) => o.slug === uniqueSlug)) {
+      uniqueSlug = `${baseSlug}-${suffix++}`;
+    }
+
+    const nowIso = new Date().toISOString();
+    const orgId = `org_${crypto.randomBytes(6).toString('hex')}`;
+    const org: StoredOrganization = {
+      id: orgId,
+      name: params.name.trim(),
+      slug: uniqueSlug,
+      plan: params.plan,
+      ownerId: params.owner.id,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.organizations.unshift(org);
+    this.state.organizationMembers.push({
+      organizationId: orgId,
+      userId: params.owner.id,
+      userName: params.owner.name,
+      userEmail: params.owner.email,
+      role: 'owner',
+      joinedAt: nowIso,
+    });
+    this.persist();
+    return {
+      ...org,
+      membersCount: 1,
+      myRole: 'owner',
+    };
+  }
+
+  public listOrganizationMembers(orgId: string): {
+    members: OrganizationMember[];
+    invites: OrganizationInvite[];
+  } {
+    const now = Date.now();
+    const members = this.state.organizationMembers.filter((m) => m.organizationId === orgId);
+    const invites = this.state.organizationInvites
+      .filter(
+        (i) =>
+          i.organizationId === orgId &&
+          i.acceptedAt === null &&
+          new Date(i.expiresAt).getTime() > now
+      )
+      .map(({ tokenHash: _th, ...publicInvite }) => publicInvite);
+    return { members, invites };
+  }
+
+  public createOrganizationInvite(params: {
+    orgId: string;
+    email: string;
+    role: OrganizationRole;
+    invitedByEmail: string;
+  }): { invite: OrganizationInvite; rawToken: string } {
+    const org = this.findOrganizationById(params.orgId);
+    if (!org) throw new Error('Organization not found');
+    const cleanEmail = params.email.trim().toLowerCase();
+
+    const { rawToken, tokenHash } = generatePrefixedToken('oi');
+    const now = Date.now();
+    this.state.organizationInvites = this.state.organizationInvites.filter(
+      (i) =>
+        !(i.organizationId === params.orgId && i.email === cleanEmail && i.acceptedAt === null)
+    );
+
+    const storedInvite: StoredOrganizationInvite = {
+      id: `inv_${crypto.randomBytes(6).toString('hex')}`,
+      organizationId: org.id,
+      organizationName: org.name,
+      email: cleanEmail,
+      role: params.role === 'owner' ? 'admin' : params.role,
+      tokenHash,
+      invitedByEmail: params.invitedByEmail,
+      expiresAt: new Date(now + 7 * 86400000).toISOString(),
+      acceptedAt: null,
+      createdAt: new Date(now).toISOString(),
+    };
+    this.state.organizationInvites.unshift(storedInvite);
+    this.persist();
+
+    const { tokenHash: _th, ...publicInvite } = storedInvite;
+    return { invite: publicInvite, rawToken };
+  }
+
+  public acceptOrganizationInvite(params: {
+    rawToken: string;
+    user: User;
+  }): Organization | null {
+    const digest = hashToken(params.rawToken.trim());
+    const now = Date.now();
+    const invite = this.state.organizationInvites.find(
+      (i) =>
+        i.tokenHash === digest &&
+        i.acceptedAt === null &&
+        new Date(i.expiresAt).getTime() > now
+    );
+    if (!invite) return null;
+    if (invite.email.toLowerCase() !== params.user.email.toLowerCase()) {
+      return null;
+    }
+
+    const org = this.findOrganizationById(invite.organizationId);
+    if (!org) return null;
+
+    const nowIso = new Date(now).toISOString();
+    invite.acceptedAt = nowIso;
+
+    const existingMember = this.state.organizationMembers.find(
+      (m) => m.organizationId === org.id && m.userId === params.user.id
+    );
+    if (!existingMember) {
+      this.state.organizationMembers.push({
+        organizationId: org.id,
+        userId: params.user.id,
+        userName: params.user.name,
+        userEmail: params.user.email,
+        role: invite.role,
+        joinedAt: nowIso,
+      });
+    }
+    this.persist();
+
+    const membersCount = this.state.organizationMembers.filter(
+      (m) => m.organizationId === org.id
+    ).length;
+    return {
+      ...org,
+      membersCount,
+      myRole: existingMember?.role ?? invite.role,
+    };
+  }
+
+  public removeOrganizationMember(orgId: string, targetUserId: string): boolean {
+    const idx = this.state.organizationMembers.findIndex(
+      (m) => m.organizationId === orgId && m.userId === targetUserId
+    );
+    if (idx === -1) return false;
+    const member = this.state.organizationMembers[idx];
+    if (member.role === 'owner') {
+      const ownersCount = this.state.organizationMembers.filter(
+        (m) => m.organizationId === orgId && m.role === 'owner'
+      ).length;
+      if (ownersCount <= 1) {
+        throw new Error('Cannot remove the sole owner of an organization');
+      }
+    }
+    this.state.organizationMembers.splice(idx, 1);
+    this.persist();
+    return true;
+  }
+
+  // ==========================================================================
+  // SCOPED MACHINE API KEYS (kb_live_...)
+  // ==========================================================================
+  private toPublicApiKey(stored: StoredApiKey): ApiKeyView {
+    const { keyHash: _kh, ...view } = stored;
+    return view;
+  }
+
+  public createApiKey(params: {
+    name: string;
+    ownerId: string;
+    ownerEmail: string;
+    organizationId: string | null;
+    scopes: ApiKeyScope[];
+    expiresInDays?: number | null;
+  }): { apiKey: ApiKeyView; rawKey: string } {
+    const { rawKey, keyPrefix, keyHash } = generateScopedApiKey();
+    const now = Date.now();
+    const expiresAt =
+      params.expiresInDays && params.expiresInDays > 0
+        ? new Date(now + params.expiresInDays * 86400000).toISOString()
+        : null;
+
+    const record: StoredApiKey = {
+      id: `key_${crypto.randomBytes(8).toString('hex')}`,
+      name: params.name.trim(),
+      keyPrefix,
+      keyHash,
+      ownerId: params.ownerId,
+      ownerEmail: params.ownerEmail,
+      organizationId: params.organizationId,
+      scopes: params.scopes,
+      expiresAt,
+      lastUsedAt: null,
+      revokedAt: null,
+      createdAt: new Date(now).toISOString(),
+    };
+    this.state.apiKeys.unshift(record);
+    this.persist();
+    return { apiKey: this.toPublicApiKey(record), rawKey };
+  }
+
+  public listApiKeys(ownerId?: string): ApiKeyView[] {
+    const items = ownerId
+      ? this.state.apiKeys.filter((k) => k.ownerId === ownerId)
+      : this.state.apiKeys;
+    return items.map((k) => this.toPublicApiKey(k));
+  }
+
+  public findApiKeyById(id: string): ApiKeyView | null {
+    const found = this.state.apiKeys.find((k) => k.id === id);
+    return found ? this.toPublicApiKey(found) : null;
+  }
+
+  public verifyScopedApiKey(rawKey: string): ApiKeyView | null {
+    if (!rawKey || !rawKey.startsWith('kb_live_')) return null;
+    const digest = hashToken(rawKey.trim());
+    const now = Date.now();
+    const found = this.state.apiKeys.find(
+      (k) =>
+        k.keyHash === digest &&
+        k.revokedAt === null &&
+        (k.expiresAt === null || new Date(k.expiresAt).getTime() > now)
+    );
+    if (!found) return null;
+
+    if (!found.lastUsedAt || now - new Date(found.lastUsedAt).getTime() > 60_000) {
+      found.lastUsedAt = new Date(now).toISOString();
+      this.persist();
+    }
+    return this.toPublicApiKey(found);
+  }
+
+  public revokeApiKey(id: string): ApiKeyView | null {
+    const found = this.state.apiKeys.find((k) => k.id === id && k.revokedAt === null);
+    if (!found) return null;
+    found.revokedAt = new Date().toISOString();
+    this.persist();
+    return this.toPublicApiKey(found);
   }
 
   // ==========================================================================

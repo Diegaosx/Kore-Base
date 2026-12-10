@@ -1,7 +1,7 @@
-import React, { useState, useRef } from 'react';
-import { Locale, User, UserRole, UserStatus, translations } from '@kore-base/shared';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { DeviceSessionView, Locale, User, UserRole, UserStatus, translations } from '@kore-base/shared';
 import { apiFetch } from '../api';
-import { Upload, ShieldCheck, Check, Copy } from 'lucide-react';
+import { Upload, ShieldCheck, Check, Copy, Laptop } from 'lucide-react';
 
 interface ProfileViewProps {
   token: string;
@@ -59,6 +59,57 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [mfaMsg, setMfaMsg] = useState<string | null>(null);
   const [mfaErr, setMfaErr] = useState<string | null>(null);
   const [mfaBusy, setMfaBusy] = useState(false);
+
+  // Active Device Sessions
+  const [sessions, setSessions] = useState<DeviceSessionView[]>([]);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
+
+  const loadDeviceSessions = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/profile/sessions', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+    } catch {
+      // Ignore transient errors
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadDeviceSessions();
+  }, [loadDeviceSessions]);
+
+  const handleRevokeSession = async (sessionId: string) => {
+    setSessionsBusy(true);
+    try {
+      const res = await apiFetch(`/api/profile/sessions/${sessionId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        await loadDeviceSessions();
+      }
+    } finally {
+      setSessionsBusy(false);
+    }
+  };
+
+  const handleRevokeOtherSessions = async () => {
+    setSessionsBusy(true);
+    try {
+      const res = await apiFetch('/api/profile/sessions/revoke-others', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        await loadDeviceSessions();
+      }
+    } finally {
+      setSessionsBusy(false);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -820,6 +871,64 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </dl>
           </div>
         </div>
+      </div>
+
+      {/* ACTIVE DEVICE SESSIONS & REFRESH TOKEN ROTATION */}
+      <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+        <div className="flex items-center justify-between pb-4 border-b border-slate-200 flex-wrap gap-3">
+          <div className="flex items-center gap-2">
+            <Laptop className="w-4 h-4 text-slate-900" />
+            <h2 className="text-sm font-bold text-slate-900">{t.profile.sessionsTitle}</h2>
+          </div>
+          {sessions.some((s) => !s.isCurrent) && (
+            <button
+              type="button"
+              disabled={sessionsBusy}
+              onClick={handleRevokeOtherSessions}
+              className="px-3 py-1.5 bg-red-50 hover:bg-red-100 disabled:opacity-60 text-red-700 border border-red-200 text-xs font-medium rounded-md cursor-pointer"
+            >
+              {t.profile.revokeOtherSessionsButton}
+            </button>
+          )}
+        </div>
+
+        {sessions.length === 0 ? (
+          <p className="text-xs text-slate-500">{t.profile.sessionsEmpty}</p>
+        ) : (
+          <div className="divide-y divide-slate-200 border border-slate-200 rounded-md">
+            {sessions.map((s) => (
+              <div
+                key={s.id}
+                className="px-4 py-3 flex items-center justify-between gap-4 flex-wrap text-xs"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-slate-900">{s.deviceLabel}</span>
+                    {s.isCurrent && (
+                      <span className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded">
+                        {t.profile.currentDeviceBadge}
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    IP {s.ipAddress} · {new Date(s.lastActiveAt).toLocaleString(locale)}
+                  </div>
+                </div>
+
+                {!s.isCurrent && (
+                  <button
+                    type="button"
+                    disabled={sessionsBusy}
+                    onClick={() => handleRevokeSession(s.id)}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-slate-100 hover:bg-red-50 hover:text-red-700 text-slate-700 border border-slate-200 rounded transition-colors cursor-pointer"
+                  >
+                    {t.profile.revokeSessionButton}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

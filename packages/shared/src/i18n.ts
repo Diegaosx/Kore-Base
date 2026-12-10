@@ -59,6 +59,7 @@ export interface Translations {
   };
   nav: {
     dashboard: string;
+    workspace: string;
     users: string;
     settings: string;
     profile: string;
@@ -161,6 +162,32 @@ export interface Translations {
     uploadAvatarButton: string;
     removeAvatarButton: string;
     avatarFormatHint: string;
+    sessionsTitle: string;
+    currentDeviceBadge: string;
+    revokeSessionButton: string;
+    revokeOtherSessionsButton: string;
+    sessionsEmpty: string;
+  };
+  workspace: {
+    title: string;
+    orgsTitle: string;
+    newOrgNameLabel: string;
+    newOrgPlanLabel: string;
+    createOrgButton: string;
+    membersTitle: string;
+    inviteEmailLabel: string;
+    inviteRoleLabel: string;
+    sendInviteButton: string;
+    pendingInvitesTitle: string;
+    inviteTokenPlaceholder: string;
+    acceptInviteButton: string;
+    apiKeysTitle: string;
+    newKeyNameLabel: string;
+    newKeyScopesLabel: string;
+    createKeyButton: string;
+    rawKeyWarning: string;
+    revokeKeyButton: string;
+    apiKeysEmpty: string;
   };
   settings: {
     title: string;
@@ -194,7 +221,7 @@ export const translations: Record<Locale, Translations> = {
   'pt-BR': {
     brand: {
       name: 'Kore Base',
-      version: 'v2.1',
+      version: 'v2.2',
     },
     auth: {
       signInTitle: 'Acesse sua conta',
@@ -264,6 +291,7 @@ export const translations: Record<Locale, Translations> = {
     },
     nav: {
       dashboard: 'Dashboard',
+      workspace: 'Organizações & API',
       users: 'Usuários',
       settings: 'Configurações & Flags',
       profile: 'Perfil',
@@ -366,6 +394,32 @@ export const translations: Record<Locale, Translations> = {
       uploadAvatarButton: 'Enviar foto (PNG, JPG, WEBP)',
       removeAvatarButton: 'Remover foto',
       avatarFormatHint: 'Validação binária de magic bytes ativa. Limite máximo: 5 MB.',
+      sessionsTitle: 'Sessões Ativas por Dispositivo & Refresh Rotativo',
+      currentDeviceBadge: 'Sessão Atual',
+      revokeSessionButton: 'Encerrar',
+      revokeOtherSessionsButton: 'Encerrar outros dispositivos',
+      sessionsEmpty: 'Nenhuma sessão ativa registrada.',
+    },
+    workspace: {
+      title: 'Organizações Multi-Tenant & Chaves de API',
+      orgsTitle: 'Minhas Organizações / Lojas',
+      newOrgNameLabel: 'Nome da nova organização ou loja',
+      newOrgPlanLabel: 'Plano',
+      createOrgButton: 'Criar organização',
+      membersTitle: 'Membros e Convites da Equipe',
+      inviteEmailLabel: 'E-mail do convidado',
+      inviteRoleLabel: 'Papel no workspace',
+      sendInviteButton: 'Convidar membro',
+      pendingInvitesTitle: 'Aceitar Convite de Organização',
+      inviteTokenPlaceholder: 'Cole o código oi_...',
+      acceptInviteButton: 'Aceitar convite',
+      apiKeysTitle: 'API Keys com Escopo (kb_live_...)',
+      newKeyNameLabel: 'Identificação da chave (ex: n8n / ERP / CLI)',
+      newKeyScopesLabel: 'Permissões de escopo',
+      createKeyButton: 'Gerar API Key',
+      rawKeyWarning: 'Copie esta chave agora. Por segurança (armazenamento em hash SHA-256), ela nunca será exibida novamente.',
+      revokeKeyButton: 'Revogar',
+      apiKeysEmpty: 'Nenhuma chave de API emitida.',
     },
     settings: {
       title: 'Feature Flags, Vitrine Pública e Object Storage',
@@ -397,7 +451,7 @@ export const translations: Record<Locale, Translations> = {
   es: {
     brand: {
       name: 'Kore Base',
-      version: 'v2.1',
+      version: 'v2.2',
     },
     auth: {
       signInTitle: 'Acceda a su cuenta',
@@ -467,6 +521,7 @@ export const translations: Record<Locale, Translations> = {
     },
     nav: {
       dashboard: 'Dashboard',
+      workspace: 'Organizaciones & API',
       users: 'Usuarios',
       settings: 'Configuración & Flags',
       profile: 'Perfil',
@@ -569,6 +624,32 @@ export const translations: Record<Locale, Translations> = {
       uploadAvatarButton: 'Subir foto (PNG, JPG, WEBP)',
       removeAvatarButton: 'Eliminar foto',
       avatarFormatHint: 'Validación binaria de magic bytes activa. Tamaño máximo: 5 MB.',
+      sessionsTitle: 'Sesiones Activas por Dispositivo & Refresh Rotativo',
+      currentDeviceBadge: 'Sesión Actual',
+      revokeSessionButton: 'Cerrar',
+      revokeOtherSessionsButton: 'Cerrar otros dispositivos',
+      sessionsEmpty: 'No hay sesiones activas registradas.',
+    },
+    workspace: {
+      title: 'Organizaciones Multi-Tenant & Claves de API',
+      orgsTitle: 'Mis Organizaciones / Tiendas',
+      newOrgNameLabel: 'Nombre de la nueva organización o tienda',
+      newOrgPlanLabel: 'Plan',
+      createOrgButton: 'Crear organización',
+      membersTitle: 'Miembros e Invitaciones del Equipo',
+      inviteEmailLabel: 'Correo del invitado',
+      inviteRoleLabel: 'Rol en el workspace',
+      sendInviteButton: 'Invitar miembro',
+      pendingInvitesTitle: 'Aceptar Invitación de Organización',
+      inviteTokenPlaceholder: 'Pegue el código oi_...',
+      acceptInviteButton: 'Aceptar invitación',
+      apiKeysTitle: 'API Keys con Alcance (kb_live_...)',
+      newKeyNameLabel: 'Nombre de la clave (ej: n8n / ERP / CLI)',
+      newKeyScopesLabel: 'Permisos de alcance',
+      createKeyButton: 'Generar API Key',
+      rawKeyWarning: 'Copie esta clave ahora. Solo se almacena su hash SHA-256 y no volverá a mostrarse.',
+      revokeKeyButton: 'Revocar',
+      apiKeysEmpty: 'No se han emitido claves de API.',
     },
     settings: {
       title: 'Feature Flags, Sitio Público y Object Storage',
@@ -600,7 +681,7 @@ export const translations: Record<Locale, Translations> = {
   en: {
     brand: {
       name: 'Kore Base',
-      version: 'v2.1',
+      version: 'v2.2',
     },
     auth: {
       signInTitle: 'Sign in to your account',
@@ -670,6 +751,7 @@ export const translations: Record<Locale, Translations> = {
     },
     nav: {
       dashboard: 'Dashboard',
+      workspace: 'Organizations & API',
       users: 'Users',
       settings: 'Settings & Flags',
       profile: 'Profile',
@@ -772,6 +854,32 @@ export const translations: Record<Locale, Translations> = {
       uploadAvatarButton: 'Upload photo (PNG, JPG, WEBP)',
       removeAvatarButton: 'Remove photo',
       avatarFormatHint: 'Binary magic-byte inspection active. Max size: 5 MB.',
+      sessionsTitle: 'Active Device Sessions & Rotating Refresh',
+      currentDeviceBadge: 'Current Session',
+      revokeSessionButton: 'Revoke',
+      revokeOtherSessionsButton: 'Sign out other devices',
+      sessionsEmpty: 'No active device sessions.',
+    },
+    workspace: {
+      title: 'Multi-Tenant Organizations & Scoped API Keys',
+      orgsTitle: 'My Organizations / Stores',
+      newOrgNameLabel: 'New organization or store name',
+      newOrgPlanLabel: 'Plan',
+      createOrgButton: 'Create organization',
+      membersTitle: 'Team Members & Invitations',
+      inviteEmailLabel: 'Invitee email address',
+      inviteRoleLabel: 'Workspace role',
+      sendInviteButton: 'Send invite',
+      pendingInvitesTitle: 'Redeem Organization Invite',
+      inviteTokenPlaceholder: 'Paste token oi_...',
+      acceptInviteButton: 'Accept invite',
+      apiKeysTitle: 'Scoped API Keys (kb_live_...)',
+      newKeyNameLabel: 'Key label (e.g. n8n / ERP / CLI)',
+      newKeyScopesLabel: 'Permitted scopes',
+      createKeyButton: 'Generate API Key',
+      rawKeyWarning: 'Copy this secret key now. Only its SHA-256 hash is stored and it will not be shown again.',
+      revokeKeyButton: 'Revoke',
+      apiKeysEmpty: 'No API keys issued yet.',
     },
     settings: {
       title: 'Feature Flags, Public Site & Object Storage',

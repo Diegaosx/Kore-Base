@@ -9,6 +9,7 @@ import { AuthSplitScreen } from './components/AuthSplitScreen';
 import { apiFetch } from './api';
 import {
   LayoutDashboard,
+  Building2,
   Users,
   SlidersHorizontal,
   UserCircle,
@@ -20,6 +21,9 @@ import {
 const DashboardView = React.lazy(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
 );
+const WorkspaceView = React.lazy(() =>
+  import('./components/WorkspaceView').then((m) => ({ default: m.WorkspaceView }))
+);
 const UsersManagementView = React.lazy(() =>
   import('./components/UsersManagementView').then((m) => ({ default: m.UsersManagementView }))
 );
@@ -30,7 +34,7 @@ const ProfileView = React.lazy(() =>
   import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
 );
 
-type ActiveTab = 'dashboard' | 'users' | 'settings' | 'profile';
+type ActiveTab = 'dashboard' | 'workspace' | 'users' | 'settings' | 'profile';
 
 const PUBLIC_TITLES: Record<Locale, string> = {
   'pt-BR': 'Kore Base — Plataforma Full-Stack Corporativa com RBAC e Multi-LLM',
@@ -145,6 +149,19 @@ export default function App() {
       >
         <LayoutDashboard className="w-4 h-4 shrink-0" />
         <span>{t.nav.dashboard}</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => handleSelectTab('workspace')}
+        className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+          effectiveTab === 'workspace'
+            ? 'bg-slate-900 text-white'
+            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+        }`}
+      >
+        <Building2 className="w-4 h-4 shrink-0" />
+        <span>{t.nav.workspace}</span>
       </button>
 
       {isAdmin && (
@@ -311,6 +328,7 @@ export default function App() {
               <span aria-hidden="true">/</span>
               <span className="text-slate-600 truncate">
                 {effectiveTab === 'dashboard' && t.nav.dashboard}
+                {effectiveTab === 'workspace' && t.nav.workspace}
                 {effectiveTab === 'users' && t.nav.users}
                 {effectiveTab === 'settings' && t.nav.settings}
                 {effectiveTab === 'profile' && t.nav.profile}
@@ -355,6 +373,9 @@ export default function App() {
             >
               {effectiveTab === 'dashboard' && (
                 <DashboardView token={token} user={user} locale={locale} />
+              )}
+              {effectiveTab === 'workspace' && (
+                <WorkspaceView token={token} user={user} locale={locale} />
               )}
               {effectiveTab === 'users' && isAdmin && (
                 <UsersManagementView token={token} currentUser={user} locale={locale} />

@@ -347,7 +347,7 @@ export function buildPublicJsonLd(copy: PublicLocaleCopy, publicWebUrl: string):
         image: `${publicWebUrl}/og-image.jpg`,
         author: { '@id': `${publicWebUrl}/#organization` },
         license: 'https://www.apache.org/licenses/LICENSE-2.0',
-        softwareVersion: '2.0.0',
+        softwareVersion: '2.2.0',
         dateModified: LAST_UPDATED_ISO,
         inLanguage: copy.locale,
         description: copy.description,
@@ -391,7 +391,7 @@ export function renderPublicLandingHtml(params: {
   const canonicalUrl = `${webUrl}${copy.canonicalPath === '/' ? '/' : copy.canonicalPath}`;
   const ogImageUrl = `${webUrl}/og-image.jpg`;
   const jsonLd = buildPublicJsonLd(copy, webUrl);
-  const versionLabel = params.apiStatus?.version ? `v${params.apiStatus.version}` : 'v2.1.0';
+  const versionLabel = params.apiStatus?.version ? `v${params.apiStatus.version}` : 'v2.2.0';
   const isMaintenance = params.apiStatus?.status === 'maintenance';
   const dynamicHeadline = params.apiStatus?.headlines?.[params.locale]?.trim();
   const effectiveHeroHeading = dynamicHeadline || copy.heroHeading;
@@ -654,7 +654,7 @@ export function renderPublicDocsHtml(publicWebUrl: string, adminConsoleUrl: stri
           <p>O Kore Base organiza projetos corporativos em quatro workspaces NPM desacoplados (<code>@kore-base/api</code>, <code>@kore-base/admin</code>, <code>@kore-base/web</code> e <code>@kore-base/shared</code>), permitindo escalar o site público desde uma landing page estática até um marketplace SSR/ISR sem expor a superfície administrativa.</p>
           <div class="meta">
             <span>Repositório: <a href="${REPO_URL}">Diegaosx/Kore-Base</a></span>
-            <span>Versão: <code>2.0.0</code></span>
+            <span>Versão: <code>2.2.0</code></span>
             <span>Atualizado em: <time datetime="${LAST_UPDATED_ISO}">${LAST_UPDATED_ISO}</time></span>
             <span>Licença: Apache-2.0</span>
           </div>
@@ -806,7 +806,7 @@ export function renderPublicLlmsTxt(publicWebUrl: string): string {
 ## Canonical Facts
 
 - Entity Name: Kore Base
-- Version: 2.0.0 (${LAST_UPDATED_ISO})
+- Version: 2.2.0 (${LAST_UPDATED_ISO})
 - Architecture: Modular NPM Workspaces Monorepo (\`apps/web\`, \`apps/admin\`, \`apps/api\`, \`packages/shared\`)
 - License: Apache-2.0
 - Repository: ${REPO_URL}
@@ -828,7 +828,7 @@ export function renderPublicLlmsFullTxt(publicWebUrl: string): string {
   return `# Kore Base Monorepo — Full Technical Reference (llms-full.txt)
 
 Last updated: ${LAST_UPDATED_ISO}
-Version: 2.0.0
+Version: 2.2.0
 Canonical Public URL: ${webUrl}/
 Documentation URL: ${webUrl}/docs
 Repository: ${REPO_URL}
