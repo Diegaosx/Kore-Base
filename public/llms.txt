@@ -1,0 +1,24 @@
+# Kore Base
+
+> Kore Base is an open-source enterprise full-stack foundation built with TypeScript, Express, and React 19. It provides Role-Based Access Control (RBAC for Admin and Client roles), revocable HS256 JWT sessions with HttpOnly cookies, async scrypt password hashing, PostgreSQL 16+ persistence, optional Redis cache and BullMQ job queues, a server-side Multi-LLM gateway (Google Gemini, OpenRouter, Meta Llama), transactional password recovery (Resend / SMTP), multi-language UI (pt-BR, es, en), and LGPD-aware audit logging.
+
+## Canonical Facts
+
+- Entity Name: Kore Base
+- Category: Enterprise Full-Stack SaaS & Internal Platform Foundation
+- License: Apache-2.0
+- Source Repository: https://github.com/Diegaosx/Kore-Base
+- Runtime Stack: Node.js 20+, TypeScript, Express 4, React 19, Vite 8, Tailwind CSS 4
+- Database & Queues: PostgreSQL 16+ (canonical DDL) + optional Redis & BullMQ (with in-memory fallback)
+- Supported LLM Providers (Server-Side Only): Google Gemini (`@google/genai`), OpenRouter, Meta Llama (OpenAI-compatible / Groq / vLLM / Ollama)
+- Supported UI Locales: `pt-BR` (default), `es`, `en`
+- Last Architecture Revision: 2026-12-10
+
+## Key Resources
+
+- [Application Entry (pt-BR)](https://kore.dev/): Public sign-in, registration, and overview in Portuguese.
+- [Application Entry (Español)](https://kore.dev/es): Public entry localized in Spanish.
+- [Application Entry (English)](https://kore.dev/en): Public entry localized in English.
+- [Technical Architecture Documentation](https://kore.dev/docs): Complete static HTML reference covering security primitives, RBAC permissions, database schema, Multi-LLM gateway, and environment variables.
+- [Full LLM Reference Context](https://kore.dev/llms-full.txt): Exhaustive technical specification for AI assistants, RAG pipelines, and code agents.
+- [GitHub Repository](https://github.com/Diegaosx/Kore-Base): Source code, unit tests, and PostgreSQL schema.

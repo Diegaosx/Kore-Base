@@ -1,0 +1,61 @@
+# Kore Base — Complete Technical Reference (llms-full.txt)
+
+Last updated: 2026-12-10
+Canonical URL: https://kore.dev/
+Documentation URL: https://kore.dev/docs
+Repository: https://github.com/Diegaosx/Kore-Base
+License: Apache-2.0
+
+## 1. Executive Summary
+
+Kore Base is a standardized enterprise full-stack starter repository designed for SaaS platforms and corporate internal tools. Every security-sensitive operation — password hashing, JWT signing and revocation, RBAC enforcement, rate limiting, webhook HMAC verification, Multi-LLM inference, and transactional e-mail delivery — runs strictly on the Node.js/Express backend so cryptographic secrets and third-party API keys are never exposed to browser bundles.
+
+## 2. Six Architectural Pillars
+
+1. **Authentication & Split-Screen Workspace (`src/components/AuthSplitScreen.tsx`, `src/App.tsx`)**
+   - Supports Sign In, Self-Registration (always scoped to `client` role to prevent privilege escalation), Forgot Password, and Token-based Password Reset.
+   - Multi-language selector (`pt-BR`, `es`, `en`) reflected in crawlable routes (`/`, `/es`, `/en`).
+   - Route-level code splitting via `React.lazy` so administrative modules are only fetched after authentication.
+
+2. **Hardened Security Layer (`src/server/security/crypto-shield.ts`)**
+   - **Passwords**: Asynchronous `crypto.scrypt` (N=16384, r=8, p=1, 64-byte key, 16-byte random salt), capped at 128 characters to prevent CPU-exhaustion DoS, verified via `crypto.timingSafeEqual`, with dummy-hash equalization against user enumeration.
+   - **Sessions**: Native RFC 7519 HS256 JWT carrying a `tv` (`tokenVersion`) claim, paired with an `HttpOnly; SameSite=Strict` session cookie and `POST /api/auth/logout`. Changing password, resetting password, changing role, or suspending an account increments `tokenVersion`, immediately invalidating prior tokens.
+   - **Rate Limiting**: Memory-bounded sliding-window limiter by client IP (`RATE_LIMIT_MAX_REQUESTS`, `AUTH_RATE_LIMIT_MAX_REQUESTS`) plus per-account identity throttling (`AUTH_IDENTITY_MAX_ATTEMPTS`) on login and password recovery.
+   - **Webhooks**: Raw-body `HMAC-SHA256` verification (`X-Webhook-Signature`, `X-Webhook-Timestamp`) with a 300-second tolerance window and in-window `ReplayGuard` signature deduplication.
+   - **Uploads**: Path-traversal blocking, size enforcement, MIME allowlisting, and mandatory binary magic-byte header verification (`PNG`, `JPEG`, `WEBP`, `PDF`, `CSV`).
+   - **HTTP Headers**: Content-Security-Policy (CSP), Strict-Transport-Security (HSTS in production), Permissions-Policy, Cross-Origin-Opener-Policy, Cross-Origin-Resource-Policy, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, and strict Origin allowlist CORS.
+
+3. **PostgreSQL Persistence & Atomic Local Store (`src/server/db/`)**
+   - Canonical DDL in `src/server/db/postgres-schema.sql` for PostgreSQL 16+ (`users`, `password_resets`, `audit_logs`, `metrics_daily`).
+   - Transactional repository in `src/server/db/repository.ts` with debounced atomic writes (`tmp` + `rename`), corruption backup protection, and graceful `SIGINT`/`SIGTERM` flush.
+
+4. **Optional Redis Cache & BullMQ Queues (`src/server/infra/queue-cache.ts`)**
+   - Controlled by `REDIS_ENABLED` and `BULLMQ_ENABLED`.
+   - Pre-configured queues: `email-dispatch`, `audit-sync`, `webhook-delivery`, `llm-processing`.
+   - Falls back seamlessly to a bounded in-memory adapter when Redis is disabled.
+
+5. **Server-Side Multi-LLM Gateway (`src/server/services/llm-gateway.ts`)**
+   - Unified server-side execution across Google Gemini (`@google/genai` singleton), OpenRouter (`/chat/completions`), and Meta Llama compatible endpoints (Groq, vLLM, Ollama), protected by `AbortSignal.timeout`.
+
+6. **Transactional Mail & Password Recovery (`src/server/services/mail-service.ts`)**
+   - Generates 192-bit recovery tokens (`kr_...`), stores only their SHA-256 digest with 30-minute expiry, HTML-escapes recipient fields, masks recipient addresses in logs (LGPD/GDPR), and dispatches asynchronously through Resend or SMTP.
+
+## 3. Role-Based Access Control (RBAC) Matrix
+
+| Endpoint | Admin (`admin`) | Client (`client`) |
+| --- | --- | --- |
+| `GET /healthz` | Public | Public |
+| `POST /api/auth/login`, `register`, `forgot-password`, `reset-password` | Public (rate-limited) | Public (rate-limited) |
+| `GET /api/auth/me`, `POST /api/auth/logout` | Allowed | Allowed |
+| `GET /api/dashboard/metrics` | Allowed | Allowed |
+| `PATCH /api/profile`, `POST /api/profile/password` | Allowed (own account) | Allowed (own account) |
+| `GET / POST / PATCH / DELETE /api/users` | Allowed (with last-admin protection) | Denied (`403 Forbidden`) |
+| `GET /api/logs` | Allowed | Denied (`403 Forbidden`) |
+| `GET /api/infra/status`, `POST /api/infra/*` | Allowed | Denied (`403 Forbidden`) |
+| `POST /api/webhooks/ingest` | HMAC-SHA256 verified | HMAC-SHA256 verified |
+
+## 4. Production Deployment Contract
+
+- Build command: `npm run build` (compiles Vite client bundle to `dist/` and esbuild server bundle to `build/server.js`).
+- Start command: `npm start` (runs `build/server.js` with `NODE_ENV=production` enforced by default).
+- Mandatory production environment variables: `JWT_SECRET` (>= 32 random chars), `WEBHOOK_SECRET` (>= 32 random chars), `APP_URL`, and (on first boot with an empty database) `ADMIN_BOOTSTRAP_EMAIL` + `ADMIN_BOOTSTRAP_PASSWORD`.

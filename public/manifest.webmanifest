@@ -1,0 +1,30 @@
+{
+  "name": "Kore Base",
+  "short_name": "Kore Base",
+  "description": "Plataforma full-stack corporativa com RBAC, segurança blindada, PostgreSQL, filas Redis/BullMQ opcionais, gateway Multi-LLM e auditoria integral.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+name: Kore Base CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, Security Tests, Production Build & Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Clean install dependencies (lockfile enforced)
+        run: npm ci
+
+      - name: Production dependency vulnerability audit
+        run: npm run audit:prod
+
+      - name: TypeScript static analysis
+        run: npm run lint
+
+      - name: Cryptographic & RBAC security test suite
+        run: npm test
+
+      - name: Build client & production server bundles
+        run: npm run build

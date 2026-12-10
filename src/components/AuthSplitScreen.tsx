@@ -50,6 +50,7 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
   };
 
   const handleQuickFill = (role: 'admin' | 'client') => {
+    if (!import.meta.env.DEV) return;
     setMode('login');
     setErrorMsg(null);
     setInfoMsg(null);
@@ -304,6 +305,7 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
                 <input
                   id="login-password"
                   type="password"
+                  autoComplete="current-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -321,28 +323,30 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
                 <ArrowRight className="w-4 h-4" />
               </button>
 
-              {/* Quick Demo Credentials */}
-              <div className="pt-4 mt-4 border-t border-slate-200">
-                <span className="block text-xs text-slate-500 mb-2">
-                  {t.auth.quickAccessLabel}
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleQuickFill('admin')}
-                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-center whitespace-nowrap cursor-pointer"
-                  >
-                    {t.auth.quickAdminButton}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickFill('client')}
-                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-center whitespace-nowrap cursor-pointer"
-                  >
-                    {t.auth.quickClientButton}
-                  </button>
+              {/* Quick Demo Credentials (strictly dev-only, stripped from production builds) */}
+              {import.meta.env.DEV && (
+                <div className="pt-4 mt-4 border-t border-slate-200">
+                  <span className="block text-xs text-slate-500 mb-2">
+                    {t.auth.quickAccessLabel}
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleQuickFill('admin')}
+                      className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-center whitespace-nowrap cursor-pointer"
+                    >
+                      {t.auth.quickAdminButton}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickFill('client')}
+                      className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-center whitespace-nowrap cursor-pointer"
+                    >
+                      {t.auth.quickClientButton}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="pt-3 text-center">
                 <button
@@ -422,8 +426,9 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
                 <input
                   id="reg-password"
                   type="password"
+                  autoComplete="new-password"
                   required
-                  minLength={6}
+                  minLength={10}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={t.auth.passwordPlaceholder}
@@ -530,8 +535,9 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
                 <input
                   id="reset-new-password"
                   type="password"
+                  autoComplete="new-password"
                   required
-                  minLength={6}
+                  minLength={10}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder={t.auth.passwordPlaceholder}
@@ -562,7 +568,15 @@ export const AuthSplitScreen: React.FC<AuthSplitScreenProps> = ({
 
         {/* Bottom quiet copyright */}
         <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>{t.brand.name}</span>
+          <div className="flex items-center gap-3">
+            <span>{t.brand.name}</span>
+            <a
+              href="/docs"
+              className="text-slate-500 hover:text-slate-800 underline underline-offset-4 transition-colors"
+            >
+              Docs
+            </a>
+          </div>
           <span className="font-mono tabular-nums">PostgreSQL · BullMQ · HS256</span>
         </div>
       </div>

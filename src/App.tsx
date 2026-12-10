@@ -3,29 +3,76 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import { Locale, User, UserRole } from './shared/types';
 import { translations } from './shared/i18n';
 import { AuthSplitScreen } from './components/AuthSplitScreen';
-import { DashboardView } from './components/DashboardView';
-import { UsersManagementView } from './components/UsersManagementView';
-import { ProfileView } from './components/ProfileView';
 import { LayoutDashboard, Users, UserCircle, LogOut, Menu, X } from 'lucide-react';
+
+const DashboardView = React.lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const UsersManagementView = React.lazy(() =>
+  import('./components/UsersManagementView').then((m) => ({ default: m.UsersManagementView }))
+);
+const ProfileView = React.lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
 
 type ActiveTab = 'dashboard' | 'users' | 'profile';
 
+const PUBLIC_TITLES: Record<Locale, string> = {
+  'pt-BR': 'Kore Base — Plataforma Full-Stack Corporativa com RBAC e Multi-LLM',
+  es: 'Kore Base — Plataforma Full-Stack Empresarial con RBAC y Multi-LLM',
+  en: 'Kore Base — Enterprise Full-Stack Foundation with RBAC & Multi-LLM',
+};
+
+function detectInitialLocale(): Locale {
+  if (typeof window === 'undefined') return 'pt-BR';
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/es') return 'es';
+  if (path === '/en') return 'en';
+  const langParam = new URLSearchParams(window.location.search).get('lang');
+  if (langParam === 'es' || langParam === 'en' || langParam === 'pt-BR') return langParam;
+  return 'pt-BR';
+}
+
 export default function App() {
-  const [locale, setLocale] = useState<Locale>('pt-BR');
+  const [locale, setLocale] = useState<Locale>(detectInitialLocale);
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const t = translations[locale];
+  const isAuthenticated = Boolean(token && user);
 
   useEffect(() => {
     document.documentElement.lang = locale;
-  }, [locale]);
+    document.title = isAuthenticated
+      ? `${t.nav[activeTab]} · ${t.brand.name}`
+      : PUBLIC_TITLES[locale];
+
+    let robotsTag = document.querySelector('meta[name="robots"]') as HTMLMetaElement | null;
+    if (!robotsTag) {
+      robotsTag = document.createElement('meta');
+      robotsTag.name = 'robots';
+      document.head.appendChild(robotsTag);
+    }
+    robotsTag.content = isAuthenticated
+      ? 'noindex, nofollow'
+      : 'index, follow, max-image-preview:large, max-snippet:-1';
+  }, [locale, isAuthenticated, activeTab, t]);
+
+  const handlePublicLocaleChange = (nextLocale: Locale) => {
+    setLocale(nextLocale);
+    if (typeof window !== 'undefined' && !isAuthenticated) {
+      const targetPath = nextLocale === 'pt-BR' ? '/' : `/${nextLocale}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState(null, '', targetPath);
+      }
+    }
+  };
 
   const handleAuthSuccess = (newToken: string, loggedUser: User) => {
     setToken(newToken);
@@ -38,10 +85,18 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    const activeToken = token;
     setToken(null);
     setUser(null);
     setActiveTab('dashboard');
     setMobileMenuOpen(false);
+    if (activeToken) {
+      void fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${activeToken}` },
+        credentials: 'same-origin',
+      }).catch(() => undefined);
+    }
   };
 
   const handleSelectTab = (tab: ActiveTab) => {
@@ -53,7 +108,7 @@ export default function App() {
     return (
       <AuthSplitScreen
         locale={locale}
-        onLocaleChange={setLocale}
+        onLocaleChange={handlePublicLocaleChange}
         onAuthSuccess={handleAuthSuccess}
       />
     );
@@ -260,21 +315,30 @@ export default function App() {
         {/* Scrollable Active View Content */}
         <main className="flex-1 overflow-y-auto p-6 sm:p-8">
           <div className="max-w-7xl w-full mx-auto">
-            {effectiveTab === 'dashboard' && (
-              <DashboardView token={token} user={user} locale={locale} />
-            )}
-            {effectiveTab === 'users' && isAdmin && (
-              <UsersManagementView token={token} currentUser={user} locale={locale} />
-            )}
-            {effectiveTab === 'profile' && (
-              <ProfileView
-                token={token}
-                user={user}
-                locale={locale}
-                onUserUpdated={setUser}
-                onLocaleChange={setLocale}
-              />
-            )}
+            <Suspense
+              fallback={
+                <div className="py-16 text-center text-xs font-mono text-slate-500">
+                  Loading workspace module...
+                </div>
+              }
+            >
+              {effectiveTab === 'dashboard' && (
+                <DashboardView token={token} user={user} locale={locale} />
+              )}
+              {effectiveTab === 'users' && isAdmin && (
+                <UsersManagementView token={token} currentUser={user} locale={locale} />
+              )}
+              {effectiveTab === 'profile' && (
+                <ProfileView
+                  token={token}
+                  user={user}
+                  locale={locale}
+                  onUserUpdated={setUser}
+                  onLocaleChange={setLocale}
+                  onTokenUpdated={setToken}
+                />
+              )}
+            </Suspense>
           </div>
         </main>
       </div>

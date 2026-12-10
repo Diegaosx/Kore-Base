@@ -58,7 +58,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
     setFormDepartment('Operations');
     setFormRole(UserRole.CLIENT);
     setFormStatus(UserStatus.ACTIVE);
-    setFormPassword('Cliente@123456');
+    setFormPassword('');
     setErrorMsg(null);
     setModalOpen(true);
   };
@@ -90,7 +90,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
         role: formRole,
         status: formStatus,
       };
-      if (formPassword.trim().length >= 6) {
+      if (formPassword.trim().length > 0) {
         payload.password = formPassword.trim();
       }
 
@@ -415,10 +415,14 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                 <input
                   id="modal-user-password"
                   type="password"
+                  autoComplete="new-password"
                   required={!editingUser}
+                  minLength={10}
                   value={formPassword}
                   onChange={(e) => setFormPassword(e.target.value)}
-                  placeholder={editingUser ? 'Manter senha atual' : 'Mín. 6 caracteres'}
+                  placeholder={
+                    editingUser ? 'Manter senha atual' : 'Mín. 10 caracteres (letras e números)'
+                  }
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
                 />
               </div>

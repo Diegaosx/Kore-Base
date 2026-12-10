@@ -1,6 +1,6 @@
 {
-  "name": "Kore Base Platform",
-  "description": "Enterprise full-stack starter architecture with RBAC, multi-language support, hardened security, optional Redis/BullMQ queues, multi-LLM gateway, and audit logging.",
+  "name": "Kore Base",
+  "description": "Plataforma base full-stack corporativa com RBAC, suporte multi-idiomas (PT-BR, ES, EN), segurança blindada, PostgreSQL, filas Redis/BullMQ opcionais, gateway Multi-LLM e auditoria integral.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

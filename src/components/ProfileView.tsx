@@ -8,6 +8,7 @@ interface ProfileViewProps {
   locale: Locale;
   onUserUpdated: (updated: User) => void;
   onLocaleChange: (loc: Locale) => void;
+  onTokenUpdated?: (newToken: string) => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -16,6 +17,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   locale,
   onUserUpdated,
   onLocaleChange,
+  onTokenUpdated,
 }) => {
   const t = translations[locale];
 
@@ -86,6 +88,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       if (!res.ok) {
         setPasswordErr(data.error || 'Password update failed');
       } else {
+        if (typeof data.token === 'string') {
+          onTokenUpdated?.(data.token);
+        }
         setCurrentPassword('');
         setNewPassword('');
         setPasswordMsg(t.profile.passwordUpdatedFeedback);
@@ -240,6 +245,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <input
                   id="profile-current-password"
                   type="password"
+                  autoComplete="current-password"
                   required
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
@@ -257,8 +263,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <input
                   id="profile-new-password"
                   type="password"
+                  autoComplete="new-password"
                   required
-                  minLength={6}
+                  minLength={10}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   className="w-full px-3.5 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"

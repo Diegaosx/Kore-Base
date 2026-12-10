@@ -112,7 +112,7 @@ Qualquer IA ou desenvolvedor que modifique ou expanda este repositório **DEVE**
 
 ```bash
 # Executar testes unitários de segurança, RBAC, JWT e Rate Limit
-npx --yes tsx --test src/server/security/crypto-shield.test.ts
+npm test
 
 # Verificar tipagem TypeScript
 npm run lint
@@ -120,6 +120,9 @@ npm run lint
 # Iniciar servidor full-stack em desenvolvimento (porta 3000)
 npm run dev
 
-# Gerar build de produção
+# Gerar build de produção (cliente em dist/ + servidor compilado em build/server.js)
 npm run build
+
+# Executar servidor de produção (NODE_ENV=production automático; exige JWT_SECRET e WEBHOOK_SECRET)
+npm start
 ```

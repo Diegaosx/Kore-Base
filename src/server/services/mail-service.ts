@@ -1,5 +1,6 @@
 import { env } from '../config/env';
 import { queueCacheManager } from '../infra/queue-cache';
+import { escapeHtml, maskEmail } from '../security/crypto-shield';
 
 export interface DispatchedEmail {
   id: string;
@@ -12,6 +13,7 @@ export interface DispatchedEmail {
 
 class MailDeliveryService {
   private sentEmails: DispatchedEmail[] = [];
+  private totalSent = 0;
 
   public async sendPasswordRecoveryEmail(params: {
     to: string;
@@ -27,9 +29,9 @@ class MailDeliveryService {
     const htmlBody = `
       <div style="font-family: sans-serif; color: #0f172a; max-width: 520px;">
         <h2 style="margin-bottom: 8px;">Password Recovery</h2>
-        <p>Hello ${params.userName},</p>
+        <p>Hello ${escapeHtml(params.userName)},</p>
         <p>Use the recovery token below to reset your password on the sign-in screen:</p>
-        <pre style="background: #f1f5f9; padding: 12px; border-radius: 6px; font-weight: 600;">${params.rawToken}</pre>
+        <pre style="background: #f1f5f9; padding: 12px; border-radius: 6px; font-weight: 600;">${escapeHtml(params.rawToken)}</pre>
         <p style="font-size: 12px; color: #64748b;">This token expires in 30 minutes.</p>
       </div>
     `;
@@ -39,7 +41,7 @@ class MailDeliveryService {
       queueName: 'email-dispatch',
       name: 'password-recovery-email',
       payload: {
-        to: params.to,
+        to: maskEmail(params.to),
         provider,
         from: env.MAIL_FROM,
       },
@@ -62,23 +64,31 @@ class MailDeliveryService {
             subject,
             html: htmlBody,
           }),
+          signal: AbortSignal.timeout(env.MAIL_TIMEOUT_MS),
         });
         if (response.ok) {
           deliveryStatus = 'sent';
+        } else {
+          console.error(`[mail] Resend responded with HTTP ${response.status}`);
         }
-      } catch {
+      } catch (err) {
+        console.error('[mail] Resend delivery failed', err instanceof Error ? err.message : err);
         deliveryStatus = 'simulated-dev';
       }
     }
 
     this.sentEmails.unshift({
       id: job.id,
-      to: params.to,
+      to: maskEmail(params.to),
       subject,
       provider,
       status: deliveryStatus,
       sentAt: new Date().toISOString(),
     });
+    if (this.sentEmails.length > 100) {
+      this.sentEmails.length = 100;
+    }
+    this.totalSent += 1;
 
     return {
       provider,
@@ -88,7 +98,7 @@ class MailDeliveryService {
   }
 
   public getSentCount(): number {
-    return this.sentEmails.length;
+    return this.totalSent;
   }
 }
 

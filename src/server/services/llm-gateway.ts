@@ -11,6 +11,25 @@ export interface LLMExecutionResult {
 }
 
 /**
+ * Lazily-created singleton client: avoids re-instantiating the SDK (and its HTTP agent) on every request.
+ */
+let geminiClient: GoogleGenAI | null = null;
+function getGeminiClient(): GoogleGenAI {
+  if (!geminiClient) {
+    geminiClient = new GoogleGenAI({
+      apiKey: env.GEMINI_API_KEY,
+      httpOptions: {
+        timeout: env.LLM_TIMEOUT_MS,
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return geminiClient;
+}
+
+/**
  * Server-Side Multi-LLM Gateway
  * Supports Google Gemini (@google/genai), OpenRouter, and Meta Llama endpoints.
  * Strictly executed on the server; API keys are never exposed to the browser.
@@ -31,14 +50,7 @@ export async function executeLlmPrompt(params: {
 
     if (hasValidKey) {
       try {
-        const ai = new GoogleGenAI({
-          apiKey: env.GEMINI_API_KEY,
-          httpOptions: {
-            headers: {
-              'User-Agent': 'aistudio-build',
-            },
-          },
-        });
+        const ai = getGeminiClient();
 
         const response = await ai.models.generateContent({
           model: modelName,
@@ -56,11 +68,11 @@ export async function executeLlmPrompt(params: {
           liveApiUsed: true,
         };
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
+        console.error('[llm] Gemini request failed', err instanceof Error ? err.message : err);
         return {
           provider: 'gemini',
           model: modelName,
-          output: `[Gemini Gateway Response — Fallback Mode (${message.slice(0, 80)})]: Processed prompt "${cleanPrompt.slice(0, 90)}" via server-side @google/genai adapter.`,
+          output: `[Gemini Gateway Response — Fallback Mode]: Live inference failed (see server logs). Processed prompt "${cleanPrompt.slice(0, 90)}" via server-side @google/genai adapter.`,
           latencyMs: Date.now() - start,
           liveApiUsed: false,
         };
@@ -98,6 +110,7 @@ export async function executeLlmPrompt(params: {
               { role: 'user', content: cleanPrompt },
             ],
           }),
+          signal: AbortSignal.timeout(env.LLM_TIMEOUT_MS),
         });
         if (res.ok) {
           const data = (await res.json()) as {
@@ -145,6 +158,7 @@ export async function executeLlmPrompt(params: {
             { role: 'user', content: cleanPrompt },
           ],
         }),
+        signal: AbortSignal.timeout(env.LLM_TIMEOUT_MS),
       });
       if (res.ok) {
         const data = (await res.json()) as {

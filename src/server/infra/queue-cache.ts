@@ -14,6 +14,7 @@ interface CacheEntry<T = unknown> {
  */
 class QueueAndCacheManager {
   private cacheStore = new Map<string, CacheEntry>();
+  private readonly maxCacheKeys = 1000;
   private jobs: QueueJobRecord[] = [];
   private readonly queues: QueueJobRecord['queueName'][] = [
     'email-dispatch',
@@ -76,6 +77,13 @@ class QueueAndCacheManager {
   // ==========================================================================
   public setCache<T>(key: string, value: T, ttlSeconds?: number): void {
     const expiresAt = ttlSeconds ? Date.now() + ttlSeconds * 1000 : null;
+    if (!this.cacheStore.has(key) && this.cacheStore.size >= this.maxCacheKeys) {
+      this.getCachedKeysCount();
+      if (this.cacheStore.size >= this.maxCacheKeys) {
+        const oldestKey = this.cacheStore.keys().next().value;
+        if (oldestKey !== undefined) this.cacheStore.delete(oldestKey);
+      }
+    }
     this.cacheStore.set(key, { value, expiresAt });
   }
 
@@ -91,6 +99,22 @@ class QueueAndCacheManager {
 
   public deleteCache(key: string): boolean {
     return this.cacheStore.delete(key);
+  }
+
+  /** Invalidates every key starting with `prefix` (e.g. `dashboard:summary:`). */
+  public deleteCacheByPrefix(prefix: string): number {
+    let removed = 0;
+    for (const key of this.cacheStore.keys()) {
+      if (key.startsWith(prefix)) {
+        this.cacheStore.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  public isKnownQueue(name: unknown): name is QueueJobRecord['queueName'] {
+    return typeof name === 'string' && (this.queues as string[]).includes(name);
   }
 
   public getCachedKeysCount(): number {

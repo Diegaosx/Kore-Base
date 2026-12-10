@@ -130,7 +130,7 @@ export const translations: Record<Locale, Translations> = {
   'pt-BR': {
     brand: {
       name: 'Kore Base',
-      version: 'v1.0',
+      version: 'v1.1',
     },
     auth: {
       signInTitle: 'Acesse sua conta',
@@ -255,7 +255,7 @@ export const translations: Record<Locale, Translations> = {
       saveProfileButton: 'Salvar perfil',
       updatePasswordButton: 'Atualizar senha',
       currentPasswordLabel: 'Senha atual',
-      newPasswordLabel: 'Nova senha (mín. 8 caracteres)',
+      newPasswordLabel: 'Nova senha (mín. 10 caracteres, letras e números)',
       languageLabel: 'Idioma da interface',
       roleLabel: 'Nível de permissão',
       statusLabel: 'Status da conta',
@@ -269,7 +269,7 @@ export const translations: Record<Locale, Translations> = {
   es: {
     brand: {
       name: 'Kore Base',
-      version: 'v1.0',
+      version: 'v1.1',
     },
     auth: {
       signInTitle: 'Acceda a su cuenta',
@@ -394,7 +394,7 @@ export const translations: Record<Locale, Translations> = {
       saveProfileButton: 'Guardar perfil',
       updatePasswordButton: 'Actualizar contraseña',
       currentPasswordLabel: 'Contraseña actual',
-      newPasswordLabel: 'Nueva contraseña (mín. 8 caracteres)',
+      newPasswordLabel: 'Nueva contraseña (mín. 10 caracteres, letras y números)',
       languageLabel: 'Idioma de la interfaz',
       roleLabel: 'Nivel de permiso',
       statusLabel: 'Estado de la cuenta',
@@ -408,7 +408,7 @@ export const translations: Record<Locale, Translations> = {
   en: {
     brand: {
       name: 'Kore Base',
-      version: 'v1.0',
+      version: 'v1.1',
     },
     auth: {
       signInTitle: 'Sign in to your account',
@@ -533,7 +533,7 @@ export const translations: Record<Locale, Translations> = {
       saveProfileButton: 'Save profile',
       updatePasswordButton: 'Update password',
       currentPasswordLabel: 'Current password',
-      newPasswordLabel: 'New password (min. 8 characters)',
+      newPasswordLabel: 'New password (min. 10 chars, letters and numbers)',
       languageLabel: 'Interface language',
       roleLabel: 'Permission level',
       statusLabel: 'Account status',

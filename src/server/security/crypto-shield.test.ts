@@ -2,31 +2,68 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   hashPassword,
+  hashPasswordSync,
   verifyPassword,
+  verifyAgainstDummyHash,
+  validatePasswordPolicy,
+  isValidEmail,
+  escapeHtml,
+  maskEmail,
   signJwt,
   verifyJwt,
   signWebhookPayload,
   verifyWebhookSignature,
+  ReplayGuard,
   sanitizeInput,
   validateFileUpload,
   canAccessResource,
   RateLimiter,
   generateRecoveryToken,
+  generateStrongPassword,
   hashToken,
+  PASSWORD_MAX_LENGTH,
 } from './crypto-shield';
 import { UserRole } from '../../shared/types';
 
-test('scrypt password hashing and constant-time verification', () => {
-  const hash = hashPassword('StrongPass!2026');
+test('async scrypt password hashing, max-length DoS cap, and constant-time verification', async () => {
+  const hash = await hashPassword('StrongPass!2026');
   assert.equal(hash.startsWith('scrypt$'), true);
-  assert.equal(verifyPassword('StrongPass!2026', hash), true);
-  assert.equal(verifyPassword('WrongPass!2026', hash), false);
+  assert.equal(await verifyPassword('StrongPass!2026', hash), true);
+  assert.equal(await verifyPassword('WrongPass!2026', hash), false);
+
+  // Sync boot helper remains interoperable with async verifier
+  const syncHash = hashPasswordSync('BootAdmin2026');
+  assert.equal(await verifyPassword('BootAdmin2026', syncHash), true);
+
+  // Rejects oversized passwords (> PASSWORD_MAX_LENGTH) immediately to prevent CPU exhaustion
+  const huge = 'A'.repeat(PASSWORD_MAX_LENGTH + 1) + '1';
+  assert.equal(await verifyPassword(huge, hash), false);
+
+  // Dummy verification always returns false
+  assert.equal(await verifyAgainstDummyHash('anything123'), false);
 });
 
-test('JWT HS256 signing, verification, and tamper rejection', () => {
+test('password policy and email / HTML / LGPD helpers', () => {
+  assert.equal(validatePasswordPolicy('', 10), 'PASSWORD_REQUIRED');
+  assert.equal(validatePasswordPolicy('Short1a', 10), 'PASSWORD_TOO_SHORT');
+  assert.equal(validatePasswordPolicy('A'.repeat(PASSWORD_MAX_LENGTH + 1), 10), 'PASSWORD_TOO_LONG');
+  assert.equal(validatePasswordPolicy('onlyletterslongenough', 10), 'PASSWORD_TOO_WEAK');
+  assert.equal(validatePasswordPolicy('123456789012', 10), 'PASSWORD_TOO_WEAK');
+  assert.equal(validatePasswordPolicy('ValidPass2026', 10), null);
+  assert.equal(validatePasswordPolicy(generateStrongPassword(), 10), null);
+
+  assert.equal(isValidEmail('admin@kore.dev'), true);
+  assert.equal(isValidEmail('not-an-email'), false);
+  assert.equal(isValidEmail('bad"@kore.dev'), false);
+
+  assert.equal(escapeHtml('<img src=x onerror="alert(1)">'), '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
+  assert.equal(maskEmail('rafael.araujo@kore.dev'), 'ra***@kore.dev');
+});
+
+test('JWT HS256 signing, verification, tokenVersion claim, and tamper rejection', () => {
   const secret = 'unit-test-jwt-secret-key-with-high-entropy-2026';
   const token = signJwt(
-    { sub: 'usr_1', email: 'admin@kore.dev', role: UserRole.ADMIN },
+    { sub: 'usr_1', email: 'admin@kore.dev', role: UserRole.ADMIN, tv: 3 },
     secret,
     3600
   );
@@ -35,6 +72,7 @@ test('JWT HS256 signing, verification, and tamper rejection', () => {
   assert.notEqual(claims, null);
   assert.equal(claims?.sub, 'usr_1');
   assert.equal(claims?.role, UserRole.ADMIN);
+  assert.equal(claims?.tv, 3);
 
   // Tampered secret fails
   assert.equal(verifyJwt(token, 'wrong-secret'), null);
@@ -48,22 +86,28 @@ test('JWT HS256 signing, verification, and tamper rejection', () => {
   assert.equal(verifyJwt(expiredToken, secret), null);
 });
 
-test('Webhook HMAC-SHA256 signature and replay defense', () => {
-  const secret = 'whsec_test_secret';
-  const payload = JSON.stringify({ event: 'user.created', id: 'usr_99' });
+test('Webhook HMAC-SHA256 raw-buffer signature and anti-replay guard', () => {
+  const secret = 'whsec_test_secret_with_at_least_32_chars_entropy';
+  const rawBuffer = Buffer.from(JSON.stringify({ event: 'user.created', id: 'usr_99' }), 'utf8');
   const nowSec = Math.floor(Date.now() / 1000);
 
-  const signature = signWebhookPayload(payload, secret, nowSec);
-  const validResult = verifyWebhookSignature(payload, signature, secret, nowSec, 300);
+  const signature = signWebhookPayload(rawBuffer, secret, nowSec);
+  const validResult = verifyWebhookSignature(rawBuffer, signature, secret, nowSec, 300);
   assert.equal(validResult.valid, true);
 
-  // Replay outside window fails
-  const replayResult = verifyWebhookSignature(payload, signature, secret, nowSec - 600, 300);
+  // Replay guard blocks identical signature reuse within window
+  const replayGuard = new ReplayGuard(300_000);
+  assert.equal(replayGuard.checkAndRemember(`${nowSec}:${signature}`, 1_000), true);
+  assert.equal(replayGuard.checkAndRemember(`${nowSec}:${signature}`, 2_000), false);
+  assert.equal(replayGuard.checkAndRemember(`${nowSec}:${signature}`, 305_000), true);
+
+  // Replay outside timestamp window fails
+  const replayResult = verifyWebhookSignature(rawBuffer, signature, secret, nowSec - 600, 300);
   assert.equal(replayResult.valid, false);
 
   // Tampered payload fails
   const tamperedResult = verifyWebhookSignature(
-    JSON.stringify({ event: 'user.deleted', id: 'usr_99' }),
+    Buffer.from(JSON.stringify({ event: 'user.deleted', id: 'usr_99' }), 'utf8'),
     signature,
     secret,
     nowSec,
@@ -73,7 +117,6 @@ test('Webhook HMAC-SHA256 signature and replay defense', () => {
 });
 
 test('RBAC policy enforces strict separation between Admin and Client roles', () => {
-  // Admin can access admin and client resources of any user
   assert.equal(
     canAccessResource({
       actorRole: UserRole.ADMIN,
@@ -84,7 +127,6 @@ test('RBAC policy enforces strict separation between Admin and Client roles', ()
     true
   );
 
-  // Client cannot access Admin-required resources
   assert.equal(
     canAccessResource({
       actorRole: UserRole.CLIENT,
@@ -94,7 +136,6 @@ test('RBAC policy enforces strict separation between Admin and Client roles', ()
     false
   );
 
-  // Client can access own profile resource, but not another user's profile
   assert.equal(
     canAccessResource({
       actorRole: UserRole.CLIENT,
@@ -115,7 +156,7 @@ test('RBAC policy enforces strict separation between Admin and Client roles', ()
   );
 });
 
-test('File upload validation blocks path traversal, bad MIME, and invalid magic bytes', () => {
+test('File upload validation blocks path traversal, missing/spoofed magic bytes, and bad MIME', () => {
   const validPng = validateFileUpload({
     filename: 'report-2026.png',
     mimeType: 'image/png',
@@ -124,10 +165,18 @@ test('File upload validation blocks path traversal, bad MIME, and invalid magic 
   });
   assert.equal(validPng.valid, true);
 
+  const missingMagic = validateFileUpload({
+    filename: 'report-2026.png',
+    mimeType: 'image/png',
+    sizeBytes: 120400,
+  });
+  assert.equal(missingMagic.valid, false);
+
   const traversalAttempt = validateFileUpload({
     filename: '../../etc/passwd.png',
     mimeType: 'image/png',
     sizeBytes: 1024,
+    magicBytesHex: '89504e470d0a1a0a',
   });
   assert.equal(traversalAttempt.valid, false);
 
@@ -140,8 +189,8 @@ test('File upload validation blocks path traversal, bad MIME, and invalid magic 
   assert.equal(spoofedMagic.valid, false);
 });
 
-test('Sliding window rate limiter enforces request quota', () => {
-  const limiter = new RateLimiter(60000, 3);
+test('Sliding window rate limiter enforces quota, bounds key space, and resets cleanly', () => {
+  const limiter = new RateLimiter(60000, 3, 5);
   const t0 = 1000000;
 
   assert.equal(limiter.consume('ip_1', t0).allowed, true);
@@ -154,6 +203,15 @@ test('Sliding window rate limiter enforces request quota', () => {
 
   // After window expires, requests are allowed again
   assert.equal(limiter.consume('ip_1', t0 + 60500).allowed, true);
+
+  // Memory cap evicts oldest keys when flooded
+  for (let i = 0; i < 20; i++) {
+    limiter.consume(`flood_${i}`, t0 + 61000);
+  }
+  assert.equal(limiter.size <= 5, true);
+
+  limiter.reset('flood_19');
+  assert.equal(limiter.size <= 4, true);
 });
 
 test('Input sanitization and recovery token hashing', () => {
@@ -162,5 +220,6 @@ test('Input sanitization and recovery token hashing', () => {
 
   const { rawToken, tokenHash } = generateRecoveryToken();
   assert.equal(rawToken.startsWith('kr_'), true);
+  assert.equal(rawToken.length, 51);
   assert.equal(hashToken(rawToken), tokenHash);
 });
